@@ -648,6 +648,43 @@ mod tests {
         );
     }
 
+    /// This PC's desktop shortcuts against its "All apps": which of them the desktop's menu could pin in Start (the
+    /// shortcut resolved to its target program first, matched by name when the target is a program). A look, not a check.
+    #[test]
+    #[ignore]
+    fn the_desktop_shortcuts_in_all_apps_on_this_pc() {
+        crate::shell::ensure_com();
+        let apps = crate::apps::list().unwrap();
+        let mut folders = vec![std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop"))];
+        if let Some(pubd) = std::env::var_os("PUBLIC") {
+            folders.push(Some(PathBuf::from(pubd).join("Desktop")));
+        }
+        let is_program = |p: &Path| {
+            p.extension()
+                .is_some_and(|e| ["exe", "com", "bat", "cmd"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+        };
+        let mut seen = 0usize;
+        for dir in folders.into_iter().flatten() {
+            let Ok(read) = std::fs::read_dir(&dir) else { continue };
+            for entry in read.flatten() {
+                let path = entry.path();
+                if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                    continue;
+                }
+                seen += 1;
+                let target = crate::shortcut::resolve(&path)
+                    .ok()
+                    .filter(|i| !i.target.as_os_str().is_empty())
+                    .map(|i| i.target);
+                let found = target.as_ref().and_then(|t| {
+                    app_for_path(t, is_program(t), &apps).map(|i| format!("{} <- {:?}", apps[i].id, t))
+                });
+                println!("{:<40} -> {:?}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), found);
+            }
+        }
+        println!("desktop shortcuts seen: {seen}, all apps: {}", apps.len());
+    }
+
     /// This PC's taskbar pins against its "All apps": which of them the dock's menu could pin in Start. A look, not a check.
     #[test]
     #[ignore]
