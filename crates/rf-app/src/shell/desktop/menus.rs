@@ -47,6 +47,9 @@ const HIDDEN_VERBS: &[&str] = &[
     "copyaspath",
     "pintohome",
     "pintohomefile",
+    // Pin/Unpin to Start in our OWN Start is below, next to "Create shortcut"; the shell's twin pins in Windows' Start
+    "pintostartscreen",
+    "unpinfromstartscreen",
     "windows.modernshare",
     "windows.share",
     "openas",

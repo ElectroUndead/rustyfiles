@@ -421,11 +421,13 @@ pub fn pin_desktop_item(path: PathBuf, pin: bool, cx: &mut App) {
             let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &s.apps) else { return };
             let entry = s.apps[i].clone();
             if !set_pin(&mut s.pins, &entry, pin) {
+                log::info!("start pins: pin={pin} for {} changed nothing in the open view", entry.id);
                 return;
             }
             s.rebuild_pin_cells();
             save_pins(s.pins.clone());
             done = true;
+            log::info!("start pins: pin={pin} for {} saved from the open view", entry.id);
             cx.notify();
         });
         if done {
@@ -436,12 +438,18 @@ pub fn pin_desktop_item(path: PathBuf, pin: bool, cx: &mut App) {
         let program = program_of(&path);
         let apps = quick_search::apps();
         let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &apps) else {
-            log::info!("start pins: the desktop item's program is not in All apps, so it cannot be pinned in Start");
+            log::info!("start pins: pin={pin} for {} (program {}) is not in All apps", path.display(), program.display());
             return;
         };
-        let Some(mut pins) = load_or_seed_pins(&apps) else { return };
+        let Some(mut pins) = load_or_seed_pins(&apps) else {
+            log::info!("start pins: pin={pin} for {} could not load the pin file", apps[i].id);
+            return;
+        };
         if set_pin(&mut pins, &apps[i], pin) {
+            log::info!("start pins: pin={pin} for {} ({}) saved to the pin file", apps[i].id, apps[i].name);
             save_pins(pins);
+        } else {
+            log::info!("start pins: pin={pin} for {} changed nothing in the pin file", apps[i].id);
         }
     });
 }
