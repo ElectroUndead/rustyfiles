@@ -139,6 +139,59 @@ pub fn snow_outline(w: f32, h: f32, radius: f32) -> Option<(Vec<(f32, f32)>, Vec
     Some((top, bottom))
 }
 
+/// Snow along a bar's flat top edge (the one bar: `dock/snow_strip.rs`), drawn in the whole element: flat on the top line, lumps and
+/// drips measured from the centre as the islands' caps are, no thinning at the ends (the bar runs off the screen's edges).
+pub fn snow_strip(dark: bool) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let w = f32::from(bounds.size.width);
+            let (top, bottom) = flat_outline(w);
+            let at = |p: &(f32, f32), dy: f32| point(px(ox + p.0), px(oy + p.1 + dy));
+            let shade: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.0)).chain(bottom.iter().rev().map(|p| at(p, 1.3))).collect();
+            let body: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.0)).chain(bottom.iter().rev().map(|p| at(p, 0.0))).collect();
+            let shade_colour = if dark { hsla(210. / 360., 0.30, 0.78, 0.32) } else { hsla(212. / 360., 0.32, 0.58, 0.38) };
+            if let Some(path) = fill(&shade) {
+                window.paint_path(path, shade_colour);
+            }
+            if let Some(path) = fill(&body) {
+                window.paint_path(path, hsla(200. / 360., 0.30, 0.985, if dark { 0.90 } else { 0.96 }));
+            }
+            let crest: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.4)).collect();
+            if let Some(path) = stroke(&crest, 0.8) {
+                window.paint_path(path, hsla(0., 0., 1., 0.85));
+            }
+        },
+    )
+    .absolute()
+    .left(px(0.))
+    .top(px(0.))
+    .size_full()
+    .into_any_element()
+}
+
+/// The flat snow's top line (y 0) and bottom line over a width `w`, every 2 px, with the islands' depth, lumps and drips.
+pub fn flat_outline(w: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    let depth = 4.0;
+    let centre = w / 2.0;
+    let mut top = Vec::new();
+    let mut x = 0.0;
+    while x < w {
+        top.push((x, 0.0));
+        x += 2.0;
+    }
+    top.push((w, 0.0));
+    let bottom = top
+        .iter()
+        .map(|&(x, _)| {
+            let d = x - centre;
+            (x, depth * (0.78 + 0.16 * (d * 0.11 + 0.7).sin() + 0.10 * (d * 0.27 + 2.1).sin()) + drip(d.rem_euclid(420.0) - 210.0))
+        })
+        .collect();
+    (top, bottom)
+}
+
 /// Where the snow hangs a little lower: a soft bump every 37 to 61 px from the centre, at most 2.4 px deep.
 fn drip(d: f32) -> f32 {
     const AT: [f32; 8] = [-118.0, -71.0, -34.0, 9.0, 47.0, 96.0, 141.0, 190.0];
