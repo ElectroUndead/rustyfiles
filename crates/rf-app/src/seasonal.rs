@@ -240,59 +240,25 @@ pub fn flat_outline(w: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
 }
 
 /// A little mound of snow on a square's top edge (the Start button's logo: its two top squares). `x`, `y`, `side`: the square in the
-/// parent's coordinates, logical px. The mound rises about a third of the square above its edge, reaches a hair past its sides and hangs
-/// a pixel over the edge in two places.
+/// parent's coordinates, logical px. Plain shapes, as the squares themselves are: a dome a third of the square high that reaches a hair
+/// past its sides, a bluish shade along its foot, and a drip hanging over the edge.
 pub fn snow_on_square(x: f32, y: f32, side: f32, dark: bool) -> AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let (ox, oy) = (f32::from(bounds.origin.x) + x, f32::from(bounds.origin.y) + y);
-            let (top, bottom) = mound(side);
-            let at = |p: &(f32, f32), dy: f32| point(px(ox + p.0), px(oy + p.1 + dy));
-            let shape: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.0)).chain(bottom.iter().rev().map(|p| at(p, 0.0))).collect();
-            let shade: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.0)).chain(bottom.iter().rev().map(|p| at(p, 0.9))).collect();
-            if let Some(path) = fill(&shade) {
-                window.paint_path(path, if dark { hsla(210. / 360., 0.30, 0.78, 0.35) } else { hsla(212. / 360., 0.32, 0.55, 0.45) });
-            }
-            if let Some(path) = fill(&shape) {
-                window.paint_path(path, hsla(200. / 360., 0.30, 0.99, 0.97));
-            }
-        },
-    )
-    .absolute()
-    .left(px(0.))
-    .top(px(0.))
-    .size_full()
-    .into_any_element()
-}
-
-/// The mound's top line (above the square's edge, y < 0) and bottom line (on or a little under it), left to right, in the square's
-/// coordinates.
-pub fn mound(side: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
-    let over = (side * 0.06).max(0.5);
-    let (x0, x1) = (-over, side + over);
-    let rise = (side * 0.30).max(1.5);
-    let n = 14;
-    let top = (0..=n)
-        .map(|i| {
-            let t = i as f32 / n as f32;
-            let x = x0 + (x1 - x0) * t;
-            // a soft dome with two lumps, flattened to nothing at the ends
-            let dome = (std::f32::consts::PI * t).sin().powf(0.7);
-            let lumps = 1.0 + 0.12 * (t * 9.0 + 0.6).sin();
-            (x, -rise * dome * lumps)
-        })
-        .collect();
-    let bottom = (0..=n)
-        .map(|i| {
-            let t = i as f32 / n as f32;
-            let x = x0 + (x1 - x0) * t;
-            // two drips over the edge
-            let drip = 0.9 * (-((t - 0.28) / 0.07).powi(2)).exp() + 0.7 * (-((t - 0.71) / 0.06).powi(2)).exp();
-            (x, drip * (side * 0.12).max(0.6))
-        })
-        .collect();
-    (top, bottom)
+    let over = (side * 0.07).max(0.6);
+    let rise = (side * 0.32).max(1.6);
+    let white = hsla(200. / 360., 0.30, 0.99, 0.97);
+    let shade = if dark { hsla(210. / 360., 0.30, 0.78, 0.45) } else { hsla(212. / 360., 0.32, 0.55, 0.55) };
+    let drip = (side * 0.16).max(1.0);
+    div()
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .size_full()
+        // the shade, a hair lower than the dome's foot
+        .child(div().absolute().left(px(x - over)).top(px(y - rise + 0.9)).w(px(side + 2.0 * over)).h(px(rise + 0.4)).rounded_t(px(rise)).rounded_b(px(over)).bg(shade))
+        .child(div().absolute().left(px(x - over)).top(px(y - rise)).w(px(side + 2.0 * over)).h(px(rise + 0.5)).rounded_t(px(rise)).rounded_b(px(over)).bg(white))
+        .child(div().absolute().left(px(x + side * 0.24)).top(px(y)).w(px(drip * 0.8)).h(px(drip)).rounded_b(px(drip * 0.4)).bg(white))
+        .child(div().absolute().left(px(x + side * 0.68)).top(px(y)).w(px(drip * 0.6)).h(px(drip * 0.7)).rounded_b(px(drip * 0.3)).bg(white))
+        .into_any_element()
 }
 
 /// Where the snow hangs a little lower: a soft bump every 37 to 61 px from the centre, at most 2.4 px deep.
@@ -323,14 +289,14 @@ fn stroke(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 
 // ------------------------------------------------------------------------------------------------ ice on the search fields
 
-/// Frost on a search field (the owner did not like cracks: frost as it grows on a cold window pane): a pale icy sheet from each end and
-/// fern-like frost that branches in from the corners, fine and soft, fading as it divides. Put it as a child of the field (which must be
-/// `relative()`); it takes no clicks. `radius`: the field's corner radius.
+/// Frost on a search field, as rime sits on a cold pane (the owner liked neither the crystals nor the cracks): a pale icy sheet from each
+/// end and a fine grain of frost over it, dense at the ends and thinning out towards the middle. No lines. Put it as a child of the
+/// field (which must be `relative()`); it takes no clicks. `radius`: the field's corner radius.
 pub fn frost(radius: f32, dark: bool) -> AnyElement {
-    let ice = if dark { hsla(198. / 360., 0.45, 0.86, 0.16) } else { hsla(200. / 360., 0.55, 0.97, 0.70) };
-    let sheet = |angle: f32| div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(angle, linear_color_stop(ice, 0.0), linear_color_stop(ice.opacity(0.0), 0.34)));
-    let line = if dark { hsla(195. / 360., 0.45, 0.93, 1.0) } else { hsla(206. / 360., 0.40, 0.55, 1.0) };
-    let strength = if dark { 0.50 } else { 0.42 };
+    let ice = if dark { hsla(198. / 360., 0.45, 0.86, 0.18) } else { hsla(200. / 360., 0.55, 0.97, 0.75) };
+    let sheet = |angle: f32| div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(angle, linear_color_stop(ice, 0.0), linear_color_stop(ice.opacity(0.0), 0.36)));
+    let grain = if dark { hsla(195. / 360., 0.40, 0.95, 1.0) } else { hsla(204. / 360., 0.35, 0.62, 1.0) };
+    let strength = if dark { 0.60 } else { 0.50 };
     div()
         .absolute()
         .inset_0()
@@ -342,16 +308,14 @@ pub fn frost(radius: f32, dark: bool) -> AnyElement {
                 move |bounds, _, window, _| {
                     let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                    for (stroke_pts, depth, from_right) in ferns(w, h) {
-                        let pts: Vec<Point<Pixels>> = stroke_pts
-                            .iter()
-                            .map(|q| {
-                                let x = if from_right { w - q.0 * h } else { q.0 * h };
-                                point(px(ox + x), px(oy + q.1 * h))
-                            })
-                            .collect();
-                        if let Some(path) = stroke(&pts, if depth == 0 { 0.75 } else { 0.55 }) {
-                            window.paint_path(path, line.opacity(strength * [1.0, 0.72, 0.5][depth.min(2)]));
+                    for (x, y, r, a) in grains(w, h, radius) {
+                        let mut pts = Vec::with_capacity(6);
+                        for k in 0..6 {
+                            let t = (k as f32 * 60.0).to_radians();
+                            pts.push(point(px(ox + x + t.cos() * r), px(oy + y + t.sin() * r)));
+                        }
+                        if let Some(path) = fill(&pts) {
+                            window.paint_path(path, grain.opacity(strength * a));
                         }
                     }
                 },
@@ -362,53 +326,44 @@ pub fn frost(radius: f32, dark: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The frost's strokes: points in units of the field's height (x from the end it grows from, y from the top), how deep in the
-/// branching each is (0 the stem), and whether it grows from the right end. Two ferns at each end (one at a short field), from the
-/// corners inwards; measured in the height, so a wider field keeps the same frost at its ends.
-fn ferns(w: f32, h: f32) -> Vec<(Vec<(f32, f32)>, usize, bool)> {
-    if h <= 0.0 {
+/// The frost's grains: place (px in the field), radius (px) and strength (0 to 1), the same for the same field every time. Each end
+/// gets a patch about two and a half heights deep, densest at the end; grains that would fall outside the rounded ends are left out.
+pub fn grains(w: f32, h: f32, radius: f32) -> Vec<(f32, f32, f32, f32)> {
+    if w < 8.0 || h < 8.0 {
         return Vec::new();
     }
+    // a small fixed sequence of numbers between 0 and 1 (no randomness: the frost must not shimmer from frame to frame)
+    let mut seed: u32 = 0x9E37_79B9;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        (seed % 10_000) as f32 / 10_000.0
+    };
+    let depth = (2.5 * h).min(w * 0.45);
+    let r = radius.min(h / 2.0);
+    let inside = |x: f32, y: f32| {
+        // the rounded ends: a grain must lie inside the corner circles there
+        let cx_ = x.clamp(r, w - r);
+        let cy_ = y.clamp(r, h - r);
+        (x - cx_).powi(2) + (y - cy_).powi(2) <= (r - 1.0).max(0.0).powi(2) + 0.01 || (x >= r && x <= w - r && y >= 1.0 && y <= h - 1.0)
+    };
     let mut out = Vec::new();
-    // (seed: corner, direction in degrees (0 = inwards along the field, positive = downwards), length)
-    let left: [((f32, f32), f32, f32); 2] = [((0.30, 0.86), -32.0, 1.25), ((0.34, 0.12), 38.0, 0.95)];
-    let right: [((f32, f32), f32, f32); 2] = [((0.32, 0.14), 30.0, 1.10), ((0.28, 0.88), -36.0, 0.80)];
-    let short = w < 3.2 * h;
-    for (i, &(at, dir, len)) in left.iter().enumerate() {
-        if short && i > 0 {
-            break;
-        }
-        grow(at, dir, if short { len * 0.6 } else { len }, 0, i as u32 * 7 + 1, false, &mut out);
-    }
-    if w > 4.0 * h {
-        for (i, &(at, dir, len)) in right.iter().enumerate() {
-            grow(at, dir, len, 0, i as u32 * 7 + 4, true, &mut out);
+    for end in 0..2 {
+        for _ in 0..70 {
+            // denser at the end: the distance from it is a random number to a power
+            let d = next().powf(2.2) * depth;
+            let y = 1.5 + next() * (h - 3.0);
+            let x = if end == 0 { d + 1.0 } else { w - d - 1.0 };
+            if !inside(x, y) {
+                continue;
+            }
+            let fade = 1.0 - d / depth;
+            let size = 0.35 + next() * 0.75;
+            out.push((x, y, size, fade * (0.35 + 0.65 * next())));
         }
     }
     out
-}
-
-/// One stem of frost from `at` towards `dir` (degrees), `len` long, bending a little as it goes, with side branches at both hands that
-/// are shorter and branch once more themselves.
-fn grow(at: (f32, f32), dir: f32, len: f32, depth: usize, seed: u32, from_right: bool, out: &mut Vec<(Vec<(f32, f32)>, usize, bool)>) {
-    let steps = 7;
-    let step = len / steps as f32;
-    let mut pts = vec![at];
-    let (mut x, mut y, mut a) = (at.0, at.1, dir);
-    for k in 1..=steps {
-        // a gentle wander, the same every time (seeded): frost is never quite straight
-        a += 6.0 * ((seed as f32 * 1.7 + k as f32 * 2.3).sin());
-        let r = a.to_radians();
-        x += r.cos() * step;
-        y += r.sin() * step;
-        pts.push((x, y.clamp(0.06, 0.94)));
-        if depth < 2 && k >= 2 && k < steps {
-            let side_len = len * if depth == 0 { 0.36 } else { 0.30 } * (1.0 - k as f32 / (steps as f32 + 2.0));
-            let hand = if k % 2 == 0 { 1.0 } else { -1.0 };
-            grow((x, y.clamp(0.06, 0.94)), a + hand * 58.0, side_len, depth + 1, seed + k as u32 * 3, from_right, out);
-        }
-    }
-    out.push((pts, depth, from_right));
 }
 
 #[cfg(test)]
@@ -443,6 +398,20 @@ mod tests {
             }
         }
         assert!(snow_outline(10.0, 48.0, 8.0).is_none(), "a sliver carries none");
+    }
+
+    #[test]
+    fn the_frost_stays_in_the_field_is_dense_at_the_ends_and_is_the_same_every_time() {
+        let (w, h) = (240.0, 32.0);
+        let g = super::grains(w, h, 16.0);
+        assert_eq!(g, super::grains(w, h, 16.0), "no shimmer from frame to frame");
+        assert!(g.len() > 60);
+        let middle = g.iter().filter(|p| p.0 > w * 0.4 && p.0 < w * 0.6).count();
+        assert_eq!(middle, 0, "the middle stays clear");
+        for (x, y, r, a) in g {
+            assert!(x >= 0.0 && x <= w && y >= 0.0 && y <= h && r > 0.0 && (0.0..=1.0).contains(&a));
+        }
+        assert!(super::grains(4.0, 32.0, 8.0).is_empty());
     }
 
     #[test]
