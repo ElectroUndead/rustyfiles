@@ -1156,6 +1156,9 @@ pub struct Settings {
     /// update turned on holds (`seasonal::SEASON`). On: outside a season it changes nothing, and a seasonal touch nobody turns on is a
     /// touch nobody sees. Settings > General > Seasonal.
     pub seasonal_decor: bool,
+    /// The first day of the season whose notice was shown (`seasonal::notice_once`, "2026-12-10"): each season says once that its
+    /// decorations are on and where they are turned off.
+    pub seasonal_notice: String,
     pub show_toolbar: bool,
     pub show_statusbar: bool,
     /// Show the combined duration of selected video/audio files in the status bar. Off by default.
@@ -1869,6 +1872,7 @@ impl Default for Settings {
             font: None,
             text_percent: 100,
             seasonal_decor: true,
+            seasonal_notice: String::new(),
             show_toolbar: true,
             show_statusbar: true,
             statusbar_media_duration: false,

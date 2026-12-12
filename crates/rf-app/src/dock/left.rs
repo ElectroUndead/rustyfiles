@@ -454,7 +454,7 @@ impl Render for LeftIsland {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .child(start_button::logo(frames, k, scale_factor, pal.mix))
+            .child(start_button::logo(frames, k, scale_factor, pal.mix, crate::seasonal::on(cx)))
             .child(canvas(|_, _, _| (), move |bounds, _, window, _| pointer_probe(me, bounds, window)).absolute().size_full())
             .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, cx| me.logo_press(cx)))
             // a right click: the button's own menu of system tools, in the Start panel (as Windows' Start button has one; ours only

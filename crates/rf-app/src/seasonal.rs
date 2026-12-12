@@ -36,6 +36,53 @@ pub fn season_now() -> Option<Season> {
     SEASON.filter(|s| s.holds(chrono::Local::now().date_naive()))
 }
 
+/// Once a season, in the main process: a notification that the decorations are on, where they are turned off, and a button that turns
+/// them off at once (the owner: "on by default, with a notification that says where to turn it off, and a button to turn it off").
+/// Nothing when no season holds, the switch is off, this season's notice was shown, or Windows cannot show our notifications (a build
+/// without the Start menu shortcut, or notifications turned off): it is tried again at the next start then.
+pub fn notice_once(cx: &mut App) {
+    use futures::StreamExt;
+    let Some(season) = season_now() else { return };
+    let stamp = format!("{}-{:02}-{:02}", season.first.0, season.first.1, season.first.2);
+    let Some(s) = cx.try_global::<Settings>() else { return };
+    if !s.seasonal_decor || s.seasonal_notice == stamp {
+        return;
+    }
+    if !dirs::data_dir().is_some_and(|d| d.join(r"Microsoft\Windows\Start Menu\Programs\rustyfiles.lnk").exists()) {
+        return;
+    }
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+    let lines = [crate::t!("Dock'un adalarında kar, arama kutularında buz var. İstersen Ayarlar › Genel › Sezonsal'dan kapatabilirsin.")];
+    let buttons = [
+        rf_win::toast_post::Button { label: crate::t!("Süsleri kapat").to_string(), argument: "seasonal:off".into() },
+        rf_win::toast_post::Button { label: crate::t!("Ayarlar").to_string(), argument: "seasonal:settings".into() },
+    ];
+    let toast = rf_win::toast_post::Toast { tag: "seasonal", title: crate::t!("Yılbaşı süsleri açık"), lines: &lines, launch: "seasonal:settings", buttons: &buttons, stays: false };
+    match rf_win::toast_post::show(crate::installer::APP_ID, &toast, move |arg| {
+        let _ = tx.unbounded_send(arg);
+    }) {
+        Ok(()) => {
+            crate::settings::update(cx, |s| s.seasonal_notice = stamp);
+            cx.spawn(async move |cx| {
+                while let Some(arg) = rx.next().await {
+                    cx.update(|cx| on_notice(&arg, cx));
+                }
+            })
+            .detach();
+        }
+        Err(e) => log::info!("seasonal: no notification ({e}); it is tried again at the next start"),
+    }
+}
+
+/// A button of the season's notification, or a click on it.
+fn on_notice(arg: &str, cx: &mut App) {
+    match arg {
+        "seasonal:off" => crate::settings::update(cx, |s| s.seasonal_decor = false),
+        "seasonal:settings" => crate::settings_view::open_place(crate::settings_nav::Place::sub(crate::settings_nav::Sub::GeneralSeasonal), cx),
+        _ => {}
+    }
+}
+
 /// Whether the decorations are drawn now: the switch is on and a season holds today.
 pub fn on(cx: &App) -> bool {
     cx.try_global::<Settings>().is_some_and(|s| s.seasonal_decor) && season_now().is_some()
@@ -192,6 +239,62 @@ pub fn flat_outline(w: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
     (top, bottom)
 }
 
+/// A little mound of snow on a square's top edge (the Start button's logo: its two top squares). `x`, `y`, `side`: the square in the
+/// parent's coordinates, logical px. The mound rises about a third of the square above its edge, reaches a hair past its sides and hangs
+/// a pixel over the edge in two places.
+pub fn snow_on_square(x: f32, y: f32, side: f32, dark: bool) -> AnyElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (ox, oy) = (f32::from(bounds.origin.x) + x, f32::from(bounds.origin.y) + y);
+            let (top, bottom) = mound(side);
+            let at = |p: &(f32, f32), dy: f32| point(px(ox + p.0), px(oy + p.1 + dy));
+            let shape: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.0)).chain(bottom.iter().rev().map(|p| at(p, 0.0))).collect();
+            let shade: Vec<Point<Pixels>> = top.iter().map(|p| at(p, 0.0)).chain(bottom.iter().rev().map(|p| at(p, 0.9))).collect();
+            if let Some(path) = fill(&shade) {
+                window.paint_path(path, if dark { hsla(210. / 360., 0.30, 0.78, 0.35) } else { hsla(212. / 360., 0.32, 0.55, 0.45) });
+            }
+            if let Some(path) = fill(&shape) {
+                window.paint_path(path, hsla(200. / 360., 0.30, 0.99, 0.97));
+            }
+        },
+    )
+    .absolute()
+    .left(px(0.))
+    .top(px(0.))
+    .size_full()
+    .into_any_element()
+}
+
+/// The mound's top line (above the square's edge, y < 0) and bottom line (on or a little under it), left to right, in the square's
+/// coordinates.
+pub fn mound(side: f32) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    let over = (side * 0.06).max(0.5);
+    let (x0, x1) = (-over, side + over);
+    let rise = (side * 0.30).max(1.5);
+    let n = 14;
+    let top = (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let x = x0 + (x1 - x0) * t;
+            // a soft dome with two lumps, flattened to nothing at the ends
+            let dome = (std::f32::consts::PI * t).sin().powf(0.7);
+            let lumps = 1.0 + 0.12 * (t * 9.0 + 0.6).sin();
+            (x, -rise * dome * lumps)
+        })
+        .collect();
+    let bottom = (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let x = x0 + (x1 - x0) * t;
+            // two drips over the edge
+            let drip = 0.9 * (-((t - 0.28) / 0.07).powi(2)).exp() + 0.7 * (-((t - 0.71) / 0.06).powi(2)).exp();
+            (x, drip * (side * 0.12).max(0.6))
+        })
+        .collect();
+    (top, bottom)
+}
+
 /// Where the snow hangs a little lower: a soft bump every 37 to 61 px from the centre, at most 2.4 px deep.
 fn drip(d: f32) -> f32 {
     const AT: [f32; 8] = [-118.0, -71.0, -34.0, 9.0, 47.0, 96.0, 141.0, 190.0];
@@ -220,17 +323,14 @@ fn stroke(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 
 // ------------------------------------------------------------------------------------------------ ice on the search fields
 
-/// Ice over a search field (the owner: "cracked, like real ice"): a pale icy sheet from each end, cracks that branch in from the ends
-/// (each a light line with a darker one beside it, so it reads as a fault in the ice and not as a scratch on the glass), and a few
-/// crystals. Put it as a child of the field (which must be `relative()`); it takes no clicks. `radius`: the field's corner radius.
+/// Frost on a search field (the owner did not like cracks: frost as it grows on a cold window pane): a pale icy sheet from each end and
+/// fern-like frost that branches in from the corners, fine and soft, fading as it divides. Put it as a child of the field (which must be
+/// `relative()`); it takes no clicks. `radius`: the field's corner radius.
 pub fn frost(radius: f32, dark: bool) -> AnyElement {
-    let ice = if dark { hsla(198. / 360., 0.45, 0.86, 0.20) } else { hsla(200. / 360., 0.55, 0.96, 0.80) };
-    let sheet = |angle: f32| div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(angle, linear_color_stop(ice, 0.0), linear_color_stop(ice.opacity(0.0), 0.38)));
-    let (light, shade) = if dark {
-        (hsla(195. / 360., 0.50, 0.94, 0.55), hsla(210. / 360., 0.40, 0.08, 0.55))
-    } else {
-        (hsla(0., 0., 1., 0.95), hsla(208. / 360., 0.35, 0.48, 0.42))
-    };
+    let ice = if dark { hsla(198. / 360., 0.45, 0.86, 0.16) } else { hsla(200. / 360., 0.55, 0.97, 0.70) };
+    let sheet = |angle: f32| div().absolute().inset_0().rounded(px(radius)).bg(linear_gradient(angle, linear_color_stop(ice, 0.0), linear_color_stop(ice.opacity(0.0), 0.34)));
+    let line = if dark { hsla(195. / 360., 0.45, 0.93, 1.0) } else { hsla(206. / 360., 0.40, 0.55, 1.0) };
+    let strength = if dark { 0.50 } else { 0.42 };
     div()
         .absolute()
         .inset_0()
@@ -242,28 +342,16 @@ pub fn frost(radius: f32, dark: bool) -> AnyElement {
                 move |bounds, _, window, _| {
                     let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                    for (line, from_right) in cracks(w, h) {
-                        let at = |q: &(f32, f32), dy: f32| {
-                            let x = if from_right { w - q.0 * h } else { q.0 * h };
-                            point(px(ox + x), px(oy + q.1 * h + dy))
-                        };
-                        let shadow: Vec<Point<Pixels>> = line.iter().map(|q| at(q, 0.7)).collect();
-                        let crack: Vec<Point<Pixels>> = line.iter().map(|q| at(q, 0.0)).collect();
-                        if let Some(path) = stroke(&shadow, 0.7) {
-                            window.paint_path(path, shade);
-                        }
-                        if let Some(path) = stroke(&crack, 0.8) {
-                            window.paint_path(path, light);
-                        }
-                    }
-                    for &(fx, fy, size) in crystal_spots(w, h) {
-                        let (cx_, cy_) = (ox + fx * w, oy + fy * h);
-                        for k in 0..3 {
-                            let a = (k as f32 * 60.0 + 15.0).to_radians();
-                            let (dx, dy) = (a.cos() * size, a.sin() * size);
-                            if let Some(path) = stroke(&[point(px(cx_ - dx), px(cy_ - dy)), point(px(cx_ + dx), px(cy_ + dy))], 0.7) {
-                                window.paint_path(path, light);
-                            }
+                    for (stroke_pts, depth, from_right) in ferns(w, h) {
+                        let pts: Vec<Point<Pixels>> = stroke_pts
+                            .iter()
+                            .map(|q| {
+                                let x = if from_right { w - q.0 * h } else { q.0 * h };
+                                point(px(ox + x), px(oy + q.1 * h))
+                            })
+                            .collect();
+                        if let Some(path) = stroke(&pts, if depth == 0 { 0.75 } else { 0.55 }) {
+                            window.paint_path(path, line.opacity(strength * [1.0, 0.72, 0.5][depth.min(2)]));
                         }
                     }
                 },
@@ -274,39 +362,53 @@ pub fn frost(radius: f32, dark: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// The cracks: lines in units of the field's height (x measured from the end it grows from, y from the top), and whether that end is
-/// the right one. Measured in the height so a wider field keeps the same ice at its ends; a short field (a round search button) gets
-/// the left cluster alone, a little smaller.
-fn cracks(w: f32, h: f32) -> Vec<(&'static [(f32, f32)], bool)> {
-    const LEFT: [&[(f32, f32)]; 4] = [
-        &[(0.32, 0.62), (0.70, 0.55), (1.18, 0.66), (1.72, 0.57), (2.30, 0.69), (2.85, 0.63)],
-        &[(0.70, 0.55), (0.90, 0.38), (1.16, 0.26)],
-        &[(1.18, 0.66), (1.36, 0.43), (1.60, 0.33), (1.86, 0.24)],
-        &[(1.72, 0.57), (1.98, 0.78), (2.22, 0.86)],
-    ];
-    const RIGHT: [&[(f32, f32)]; 3] = [
-        &[(0.34, 0.40), (0.82, 0.48), (1.36, 0.37), (1.94, 0.46), (2.48, 0.39)],
-        &[(0.82, 0.48), (1.02, 0.68), (1.28, 0.79)],
-        &[(1.36, 0.37), (1.58, 0.23)],
-    ];
-    const BUTTON: [&[(f32, f32)]; 2] = [&[(0.22, 0.58), (0.45, 0.50), (0.70, 0.60), (0.86, 0.52)], &[(0.45, 0.50), (0.58, 0.32)]];
+/// The frost's strokes: points in units of the field's height (x from the end it grows from, y from the top), how deep in the
+/// branching each is (0 the stem), and whether it grows from the right end. Two ferns at each end (one at a short field), from the
+/// corners inwards; measured in the height, so a wider field keeps the same frost at its ends.
+fn ferns(w: f32, h: f32) -> Vec<(Vec<(f32, f32)>, usize, bool)> {
     if h <= 0.0 {
         return Vec::new();
     }
-    if w < 3.2 * h {
-        return BUTTON.iter().map(|l| (*l, false)).collect();
+    let mut out = Vec::new();
+    // (seed: corner, direction in degrees (0 = inwards along the field, positive = downwards), length)
+    let left: [((f32, f32), f32, f32); 2] = [((0.30, 0.86), -32.0, 1.25), ((0.34, 0.12), 38.0, 0.95)];
+    let right: [((f32, f32), f32, f32); 2] = [((0.32, 0.14), 30.0, 1.10), ((0.28, 0.88), -36.0, 0.80)];
+    let short = w < 3.2 * h;
+    for (i, &(at, dir, len)) in left.iter().enumerate() {
+        if short && i > 0 {
+            break;
+        }
+        grow(at, dir, if short { len * 0.6 } else { len }, 0, i as u32 * 7 + 1, false, &mut out);
     }
-    // (the two clusters never meet: on a field shorter than both, the right one goes)
-    let right = w > 6.4 * h;
-    LEFT.iter().map(|l| (*l, false)).chain(RIGHT.iter().filter(|_| right).map(|l| (*l, true))).collect()
+    if w > 4.0 * h {
+        for (i, &(at, dir, len)) in right.iter().enumerate() {
+            grow(at, dir, len, 0, i as u32 * 7 + 4, true, &mut out);
+        }
+    }
+    out
 }
 
-/// The crystals' places (fractions of the field's width and height) and their arms' length (px): near the two ends, where the ice is,
-/// and fewer on a short field.
-fn crystal_spots(w: f32, h: f32) -> &'static [(f32, f32, f32)] {
-    const WIDE: [(f32, f32, f32); 3] = [(0.05, 0.28, 2.2), (0.955, 0.70, 2.0), (0.90, 0.26, 1.5)];
-    const SHORT: [(f32, f32, f32); 1] = [(0.82, 0.30, 1.6)];
-    if w < 60.0 || h < 16.0 { &SHORT } else { &WIDE }
+/// One stem of frost from `at` towards `dir` (degrees), `len` long, bending a little as it goes, with side branches at both hands that
+/// are shorter and branch once more themselves.
+fn grow(at: (f32, f32), dir: f32, len: f32, depth: usize, seed: u32, from_right: bool, out: &mut Vec<(Vec<(f32, f32)>, usize, bool)>) {
+    let steps = 7;
+    let step = len / steps as f32;
+    let mut pts = vec![at];
+    let (mut x, mut y, mut a) = (at.0, at.1, dir);
+    for k in 1..=steps {
+        // a gentle wander, the same every time (seeded): frost is never quite straight
+        a += 6.0 * ((seed as f32 * 1.7 + k as f32 * 2.3).sin());
+        let r = a.to_radians();
+        x += r.cos() * step;
+        y += r.sin() * step;
+        pts.push((x, y.clamp(0.06, 0.94)));
+        if depth < 2 && k >= 2 && k < steps {
+            let side_len = len * if depth == 0 { 0.36 } else { 0.30 } * (1.0 - k as f32 / (steps as f32 + 2.0));
+            let hand = if k % 2 == 0 { 1.0 } else { -1.0 };
+            grow((x, y.clamp(0.06, 0.94)), a + hand * 58.0, side_len, depth + 1, seed + k as u32 * 3, from_right, out);
+        }
+    }
+    out.push((pts, depth, from_right));
 }
 
 #[cfg(test)]
