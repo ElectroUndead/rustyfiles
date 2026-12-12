@@ -592,6 +592,7 @@ fn reevaluate(mon: MonId, cx: &mut App) {
     let Some(m) = h.mon_mut(mon) else { return };
     m.model.inputs.open = open;
     let look = m.model.look(now);
+    log::debug!("dock: thin look of dock {}: {:?} -> thin {} (wake {:?})", mon.0, m.model.inputs, look.thin, look.wake_at);
     let mut motion = false;
     if look.thin == m.grow.is_in() {
         m.grow.set_duration(plan::hover_duration(crate::settings::animations()));
