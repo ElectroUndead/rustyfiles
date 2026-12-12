@@ -64,8 +64,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// The Home page, the same way.
     private var homeView: HomeView?
     private var diskView: DiskUsageView?
-    /// A page of the app's own (Settings, Home, Disk usage) fills the card.
-    private var pageShown: Bool { [settingsView as NSView?, homeView, diskView].contains { $0.map { !$0.isHidden } ?? false } }
+    /// HyperDownload's page.
+    private var downloadsView: DownloadsPageView?
+    /// A page of the app's own (Settings, Home, Disk usage, HyperDownload) fills the card.
+    private var pageShown: Bool { [settingsView as NSView?, homeView, diskView, downloadsView].contains { $0.map { !$0.isHidden } ?? false } }
     private let message = NSTextField(wrappingLabelWithString: "")
     private let display = ItemDisplay()
     private var geometry = ListGeometry()
@@ -487,6 +489,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         settingsView?.frame = card.bounds
         homeView?.frame = card.bounds
         diskView?.frame = card.bounds
+        downloadsView?.frame = card.bounds
 
         defer { placeListLens(animated: false) }
         let gutter = Metrics.gutter(listWidth: b.width)
@@ -711,6 +714,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         url = nil
         homeView?.isHidden = true
         diskView?.isHidden = true
+        downloadsView?.isHidden = true
         let v = settingsView ?? SettingsView()
         if settingsView == nil {
             settingsView = v
@@ -733,6 +737,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         archive = nil
         settingsView?.isHidden = true
         diskView?.isHidden = true
+        downloadsView?.isHidden = true
         let v = homeView ?? HomeView()
         if homeView == nil {
             homeView = v
@@ -750,6 +755,29 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     func reloadHome() { homeView?.reload() }
 
+    /// HyperDownload's page fills the card, as Settings does.
+    func showDownloads() {
+        setLoadingHold(false)
+        selectFirstIn = nil
+        displayedFolder = nil
+        url = nil
+        archive = nil
+        settingsView?.isHidden = true
+        homeView?.isHidden = true
+        diskView?.isHidden = true
+        let v = downloadsView ?? DownloadsPageView()
+        if downloadsView == nil {
+            downloadsView = v
+            card.addSubview(v)
+        }
+        v.frame = card.bounds
+        v.isHidden = false
+        v.start()
+        hideBrowserViews()
+        hideSidePanes()
+        selectionChanged()
+    }
+
     /// The disk usage page for `root` fills the card; returns the walk (the tab keeps it).
     func showDiskUsage(_ root: URL, scan: DiskScan?, onRescan: @escaping (DiskScan) -> Void) -> DiskScan {
         setLoadingHold(false)
@@ -759,6 +787,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         archive = nil
         settingsView?.isHidden = true
         homeView?.isHidden = true
+        downloadsView?.isHidden = true
         let v = diskView ?? DiskUsageView()
         if diskView == nil {
             diskView = v
@@ -781,7 +810,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     var onDiskUsage: ((URL) -> Void)?
 
     private func hideSettings() {
-        let pages = [settingsView as NSView?, homeView as NSView?, diskView as NSView?].compactMap { $0 }.filter { !$0.isHidden }
+        let pages = [settingsView as NSView?, homeView as NSView?, diskView as NSView?, downloadsView as NSView?].compactMap { $0 }.filter { !$0.isHidden }
         guard !pages.isEmpty else { return }
         pages.forEach { $0.isHidden = true }
         commandBar.isHidden = false

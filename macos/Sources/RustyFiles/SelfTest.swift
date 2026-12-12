@@ -349,7 +349,7 @@ enum SelfTest {
                             ArchiveDrag.current = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                                 check(fm.fileExists(atPath: d.appendingPathComponent("inner/note.txt").path), "a folder dragged out of an archive arrives whole")
-                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { finish(root) } } } }
+                                unreadable(root) { links(root) { inside(root) { dualPaneMove(root) { closedWindowFreed(root) { finish(root) } } } } }
                             }
                         }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -562,6 +562,30 @@ enum SelfTest {
                             done()
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// 16. a closed window goes from memory with both its panes (issue 1791): closures that
+    /// held the window or a pane kept every closed window and its views alive.
+    private static func closedWindowFreed(_ root: URL, then done: @escaping () -> Void) {
+        final class Weak { weak var window: BrowserWindowController?; weak var left: FileListController?; weak var right: FileListController? }
+        let w = Weak()
+        do {
+            let wc = AppDelegate.shared.openWindow(at: root)
+            wc.toggleDualPane(nil)
+            wc.openTab(root)
+            wc.toggleShelf(nil)
+            w.window = wc; w.left = wc.leftList; w.right = wc.rightList
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            MainActor.assumeIsolated { w.window?.window?.performClose(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                MainActor.assumeIsolated {
+                    check(w.window == nil, "a closed window goes from memory")
+                    check(w.left == nil && w.right == nil, "a closed window's two panes go from memory")
+                    done()
                 }
             }
         }
