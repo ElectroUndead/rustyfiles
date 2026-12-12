@@ -1513,6 +1513,9 @@ pub struct Settings {
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
     /// "I would like to see apps pinned appearing on the left dock when they are not open".
     pub dock_pins_left: bool,
+    /// The bottom dock's apps beside Start and search instead of in the middle of the screen, as on Windows 10 (off). Issue 2004;
+    /// the layout is vtinev's, from pull request 2021.
+    pub dock_apps_left: bool,
     /// Legacy combined switch migrated into `dock_hide_recycle_bin` and `dock_hide_downloads` on load; kept so older files still read cleanly.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dock_hide_places: bool,
@@ -2007,6 +2010,7 @@ impl Default for Settings {
             dock_battery_level: false,
             dock_labels: false,
             dock_pins_left: false,
+            dock_apps_left: false,
             dock_hide_places: false,
             dock_hide_recycle_bin: false,
             dock_hide_downloads: false,
