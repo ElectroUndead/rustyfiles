@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
-    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_RENAMEONCOLLISION, FOFX_ADDUNDORECORD,
+    FOFX_RECYCLEONDELETE, FOFX_SHOWELEVATIONPROMPT, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
 };
 use windows::core::PCWSTR;
 
@@ -140,7 +140,7 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
     };
     // (a copy leaves its sources where they are, so what is left to do cannot be told from them: copies as before)
     match kind {
-        Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, tracker, run),
+        Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, 0, tracker, run),
         _ => run(sources, 0, tracker),
     }
 }
@@ -149,9 +149,11 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
 /// asked (`Tracker::in_use`, its own "in use" window, which may close those programs) and the items still there are tried again;
 /// when other items failed (one that needs administrator rights), the ones still there go once more through the engine with its own
 /// windows, as before. What is "left" is told by what still exists of the items asked for: a deleted or moved item is gone from there.
+/// `retry_extra`: flags for that last pass (a delete's question was already answered in the first one).
 fn quietly(
     mut items: Vec<PathBuf>,
     held: Held,
+    retry_extra: u32,
     tracker: Arc<Tracker>,
     run: impl Fn(&[PathBuf], u32, Arc<Tracker>) -> anyhow::Result<bool>,
 ) -> anyhow::Result<bool> {
@@ -173,10 +175,16 @@ fn quietly(
                     items = left;
                     continue;
                 }
-                return Ok(false);
+                // Skipped: the rest is done already (the engine did everything it could before the question), so this is no
+                // cancel. Said as it is (a Discord report: the card said "Cancelled" although the rest had been deleted). The card's own
+                // Stop meanwhile is a cancel still.
+                if tracker.cancel.load(Ordering::Relaxed) {
+                    return Ok(false);
+                }
+                return Err(HeldSkipped { held, left }.into());
             }
         }
-        return run(&left, 0, tracker);
+        return run(&left, retry_extra, tracker);
     }
 }
 
@@ -211,7 +219,11 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
             perform_tracked(&op, tracker, life)
         })
     };
-    if tracker.in_use.is_some() { quietly(paths.to_vec(), Held::Delete, tracker, run) } else { run(paths, 0, tracker) }
+    // The pass with the engine's own windows, for what needs administrator rights, asks no second "Are you sure?": the first pass
+    // asked it already (issue 1498: a permanent delete in C:\ asked it twice before Windows' admin window and UAC). The elevation
+    // prompt stays (FOFX_SHOWELEVATIONPROMPT), only the confirmation is answered.
+    let retry = FOF_NOCONFIRMATION.0 as u32 | FOFX_SHOWELEVATIONPROMPT.0;
+    if tracker.in_use.is_some() { quietly(paths.to_vec(), Held::Delete, retry, tracker, run) } else { run(paths, 0, tracker) }
 }
 
 pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
@@ -245,7 +257,10 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
 }
 
 fn rename_op(path: &Path, new_name: &str, extra: u32, tracker: Arc<Tracker>, life: Arc<Life>) -> anyhow::Result<bool> {
-    let op = new_op(FOF_ALLOWUNDO.0 as u32 | FOFX_ADDUNDORECORD.0 | extra)?;
+    // No progress window (FOF_SILENT; the error and administrator windows of the second pass still come): for a rename the engine
+    // opened one owned by our window, which took the foreground for a moment, so the window lost the keyboard and the next item's
+    // rename box after Tab closed, and the second Enter of "rename, then open" went nowhere (issue 1123).
+    let op = new_op(FOF_ALLOWUNDO.0 as u32 | FOFX_ADDUNDORECORD.0 | FOF_SILENT.0 as u32 | extra)?;
     let w = wide(new_name);
     unsafe { op.RenameItem(&item(path)?, PCWSTR(w.as_ptr()), None)? };
     perform_tracked(&op, tracker, life)
@@ -316,6 +331,21 @@ fn new_item_by_shell(p: &Path, folder: bool) -> anyhow::Result<()> {
         anyhow::ensure!(perform_tracked(&op, quiet_tracker(), life)?, "making the new item was cancelled");
         anyhow::ensure!(target.exists(), "the new item was not made");
         Ok(())
+    })
+}
+
+/// A new folder named `name` in a shell folder that has no file-system path, such as a phone connected over MTP (issue 1615: "Cannot
+/// create a new folder on a connected phone"). The shell's engine makes it, talking to the device as Explorer does; `item` finds the
+/// phone's folder by walking down to it when the shell does not take its name back (issue 221).
+pub fn new_folder_in_shell(parsing: &str, name: &str) -> anyhow::Result<bool> {
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
+    needs_shell(Op::Copy)?;
+    let dir = PathBuf::from(parsing);
+    let name = wide(std::ffi::OsStr::new(name));
+    engine(Op::Copy, move |life| {
+        let op = new_op(FOF_NOCONFIRMMKDIR.0 as u32)?;
+        unsafe { op.NewItem(&item(&dir)?, FILE_ATTRIBUTE_DIRECTORY.0, PCWSTR(name.as_ptr()), PCWSTR::null(), None)? };
+        perform_tracked(&op, quiet_tracker(), life)
     })
 }
 
@@ -395,7 +425,27 @@ pub struct Tracker {
     /// shows its own "in use" window (it may close the programs) and answers whether to try them again. Without it, the shell's own
     /// "File In Use" window comes up as before.
     pub in_use: Option<Box<dyn Fn(&[PathBuf], Held) -> bool + Send + Sync>>,
+    /// Gives the operation's card a new title (from any thread), when the work turns out to be other than it said: a recycle
+    /// that Windows does as a permanent delete (issue 1442).
+    pub retitle: Option<Box<dyn Fn(String) + Send + Sync>>,
 }
+
+/// A delete or a move whose items another program held were skipped in the app's "in use" window: everything else was done.
+#[derive(Debug, Clone)]
+pub struct HeldSkipped {
+    pub held: Held,
+    /// The items left where they were.
+    pub left: Vec<PathBuf>,
+}
+
+impl std::fmt::Display for HeldSkipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verb = if self.held == Held::Delete { "deleted" } else { "moved" };
+        write!(f, "{} item(s) skipped because another program has them open; the rest was {verb}", self.left.len())
+    }
+}
+
+impl std::error::Error for HeldSkipped {}
 
 /// What a delete or a move was doing when an item turned out to be held by another program (for the app's "in use" window).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,6 +479,7 @@ impl Tracker {
             ask: None,
             failures: Default::default(),
             in_use: None,
+            retitle: None,
         }
     }
 }
@@ -547,11 +598,76 @@ pub fn transfer_tracked(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tr
     transfer_through_engine(kind, sources, dest_dir, flags, tracker)
 }
 
-/// `delete` with in-app progress.
+/// `delete` with in-app progress. The app asks its own question before a permanent delete (Settings › "Confirm before deleting"),
+/// so Windows' "Are you sure?" is answered here: the user saw both, ours and then Windows' (issue 1498, after 1.1.6 had answered it
+/// only in the pass for items that need administrator rights).
 pub fn delete_tracked(paths: &[PathBuf], permanent: bool, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
-    let mut flags = if permanent { 0 } else { FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 };
+    let mut flags = if permanent { FOF_NOCONFIRMATION.0 as u32 } else { FOF_ALLOWUNDO.0 as u32 | FOFX_RECYCLEONDELETE.0 | FOFX_ADDUNDORECORD.0 };
     flags |= FOF_SILENT.0 as u32;
     delete_through_engine(paths, permanent, flags, tracker)
+}
+
+/// For tests against the real shell engine: which windows it opens while it works (issues 1123, 870).
+#[cfg(test)]
+pub(crate) mod probe {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    unsafe extern "system" fn ev(_: HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+        if obj != 0 || h.0.is_null() {
+            return;
+        }
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetClassNameW(h, &mut buf) };
+        SEEN.lock().unwrap().push(format!("{e:#x} {}", String::from_utf16_lossy(&buf[..n as usize])));
+    }
+
+    unsafe extern "system" fn owner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    /// Runs `job` on a thread of its own with a window of ours as the engine's owner ([`super::set_dialog_owner`]), and gives back
+    /// its result and every window this process created or showed meanwhile, plus each change of the foreground window ("0x3 ...").
+    pub(crate) fn engine_windows_during<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> (T, Vec<String>) {
+        SEEN.lock().unwrap().clear();
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap();
+            let class = w!("rf.test.engine.owner");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(owner_proc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, None, None, Some(hinst.into()), None).unwrap();
+            super::set_dialog_owner(hwnd.0 as isize);
+            let pid = std::process::id();
+            let h1 = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, None, Some(ev), pid, 0, WINEVENT_OUTOFCONTEXT);
+            let h2 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(ev), 0, 0, WINEVENT_OUTOFCONTEXT);
+            let worker = std::thread::spawn(job);
+            let mut msg = MSG::default();
+            while !worker.is_finished() {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let r = worker.join().unwrap();
+            let _ = UnhookWinEvent(h1);
+            let _ = UnhookWinEvent(h2);
+            super::set_dialog_owner(0);
+            let _ = DestroyWindow(hwnd);
+            let seen = SEEN.lock().unwrap().clone();
+            eprintln!("windows: {seen:?}");
+            (r, seen)
+        }
+    }
+
+    /// Whether a window of this class was created or shown, or took the foreground ([`engine_windows_during`]'s events).
+    pub(crate) fn opened(seen: &[String], class: &str) -> bool {
+        seen.iter().any(|s| ["0x8000 ", "0x8002 ", "0x3 "].iter().any(|e| *s == format!("{e}{class}")))
+    }
 }
 
 #[cfg(test)]
@@ -819,5 +935,22 @@ mod tests {
         }
         watcher.join().unwrap();
         let _ = std::fs::remove_file(&src);
+    }
+
+    /// Issue 1123: a rename opens no window of the shell's engine. Its progress window ("OperationStatusWindow") came up for every
+    /// rename, owned by our window, and took the foreground: rustyfiles lost the keyboard for a moment, which closed the next item's
+    /// rename box after Tab and dropped the second Enter of "rename, then open".
+    #[test]
+    #[ignore = "uses the real shell engine"]
+    fn rename_opens_no_progress_window() {
+        let d = std::env::temp_dir().join(format!("rf-1123-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("aaa")).unwrap();
+        let p = d.join("aaa");
+        let (r, seen) = super::probe::engine_windows_during(move || rename(&p, "aaa2").map_err(|e| e.to_string()));
+        let renamed = d.join("aaa2").exists();
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(r, Ok(true));
+        assert!(renamed);
+        assert!(!super::probe::opened(&seen, "OperationStatusWindow"), "the engine showed its progress window: {seen:?}");
     }
 }

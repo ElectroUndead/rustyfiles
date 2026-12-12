@@ -70,6 +70,7 @@ fn commands() -> Vec<Cmd> {
         cmd!("Sütun görünümü", "Ctrl+Shift+3", L::Columns3, ViewColumns),
         cmd!("Kart görünümü", "Ctrl+Shift+4", L::LayoutList, ViewCards),
         cmd!("Liste görünümü", "Ctrl+Shift+5", L::TextAlignJustify, ViewList),
+        cmd!("Fotoğraf görünümü", "Ctrl+Shift+6", L::Images, ViewPhotos),
         cmd!("Simgeleri büyüt", "Ctrl+=", L::ZoomIn, ZoomIn),
         cmd!("Rafa ekle", "Ctrl+Shift+S", L::Inbox, AddToShelf),
         cmd!("Rafı göster/gizle", "", L::Inbox, ToggleShelf),
@@ -94,6 +95,9 @@ fn commands() -> Vec<Cmd> {
         cmd!("Boyuta göre sırala, en küçük önce", "", L::ArrowUpDown, SortSizeSmallestFirst),
         cmd!("Çift panel aç/kapat", "Ctrl+Shift+D", L::Columns2, ToggleDualPane),
         cmd!("Panel değiştir", "F6", L::ArrowLeftRight, SwitchPane),
+        cmd!("Panelleri karşılaştır", "Shift+F2", L::GitCompareArrows, ComparePanes),
+        cmd!("Panellerin içeriklerini de karşılaştır", "", L::FileDiff, CompareContents),
+        cmd!("Farklı olanları seç", "", L::ListChecks, SelectCompareDifferences),
         cmd!("Bölmeyi yan yana böl", "", L::Columns2, SplitPaneSideBySide),
         cmd!("Bölmeyi üst üste böl", "", L::Rows2, SplitPaneStacked),
         cmd!("Etkin bölmeyi kapat", "Ctrl+Shift+W", L::X, CloseActivePane),
@@ -139,11 +143,6 @@ pub fn shortcut_entries() -> Vec<(&'static str, &'static str, String)> {
             (c.label, c.keys, name)
         })
         .collect()
-}
-
-#[allow(dead_code)]
-pub fn shortcut_list() -> Vec<(&'static str, &'static str)> {
-    commands().into_iter().filter(|c| !c.keys.is_empty()).map(|c| (c.label, c.keys)).collect()
 }
 
 pub enum PaletteEvent {

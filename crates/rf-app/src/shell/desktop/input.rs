@@ -185,6 +185,12 @@ impl DesktopView {
 
     pub(super) fn on_tile_down(&mut self, id: &ItemId, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        // an open menu closes on this press at once (a Discord report, 2026-12-10: it sometimes needed a second click): the desktop is
+        // never activated by a click, so the menu's own close on losing activation does not run, and its watch of the buttons, a look
+        // every 120 ms, misses a short click
+        if crate::fluent_menu::is_open(cx) {
+            crate::fluent_menu::close(window, cx);
+        }
         self.notice = None;
         self.menu_at.clear();
         self.typing.reset();
@@ -226,6 +232,12 @@ impl DesktopView {
     }
 
     pub(super) fn on_background_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // an open menu closes on this press at once (a Discord report, 2026-12-10: it sometimes needed a second click): the desktop is
+        // never activated by a click, so the menu's own close on losing activation does not run, and its watch of the buttons, a look
+        // every 120 ms, misses a short click
+        if crate::fluent_menu::is_open(cx) {
+            crate::fluent_menu::close(window, cx);
+        }
         window.focus(&self.focus, cx);
         self.notice = None;
         self.menu_at.clear();
@@ -534,7 +546,7 @@ impl DesktopView {
             DropAction::MoveIcons { .. } => {
                 // the item that was grabbed is not known to the drop: the first one stands for the others, which keep their distance
                 let first = ids.first().cloned();
-                if let Some(r) = first.as_ref().and_then(|f| self.cell_rect_of(f)) {
+                if let Some((_, r)) = first.as_ref().and_then(|f| self.cell_rect_on(f)) {
                     let centre = (r.left + r.width() / 2, r.top + r.height() / 2);
                     let delta = (pt.0 - centre.0, pt.1 - centre.1);
                     self.move_icons(&ids, delta, cx);

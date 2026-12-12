@@ -56,6 +56,8 @@ pub enum Sub {
 pub struct Side {
     pub icon: L,
     pub tip: SharedString,
+    /// Its shortcut, shown after the tip, and in the shortcut column when the button is a row of its own (issue 1400).
+    pub keys: Option<SharedString>,
     pub magic: bool,
     pub run: Run,
 }
@@ -113,7 +115,15 @@ impl Item {
     /// The row gets a small button at its leading edge (see [`Side`]); the level makes room for it in every row.
     pub fn side(mut self, icon: L, tip: impl Into<SharedString>, magic: bool, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         if let Item::Action { side, .. } = &mut self {
-            *side = Some(Side { icon, tip: tip.into(), magic, run: Rc::new(run) });
+            *side = Some(Side { icon, tip: tip.into(), keys: None, magic, run: Rc::new(run) });
+        }
+        self
+    }
+
+    /// The shortcut of the row's side button (set after [`Item::side`]).
+    pub fn side_keys(mut self, keys: impl Into<SharedString>) -> Self {
+        if let Item::Action { side: Some(s), .. } = &mut self {
+            s.keys = Some(keys.into());
         }
         self
     }
@@ -241,6 +251,8 @@ pub struct MenuView {
     background: WindowBackgroundAppearance,
     /// Some popups borrow the Explorer surface while keeping the app's original icons.
     original_icons: bool,
+    /// The menu is at least this wide (see [`show_wide`]); 0 for the usual width.
+    min_w: f32,
     /// The highlight capsule of each level (keyed by the path of open submenus that leads to it), drawn at every paint of that level.
     glides: RefCell<BTreeMap<Vec<usize>, Glide>>,
     /// The scroll of each level's list (a level taller than the screen scrolls): a submenu opens beside its row where the row is now.
@@ -295,33 +307,40 @@ fn host(cx: &App) -> Option<HostState> {
 
 /// Opens `menu` at `pos` (window coordinates), replacing any open menu.
 pub fn show(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, None, false, false, None, window, cx)
+    show_ex(menu, pos, None, false, false, None, 0., window, cx)
 }
 
 /// Opens a file-list context menu with Explorer-style icons when its theme is enabled.
 pub fn show_context(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, None, window, cx)
+    show_ex(menu, pos, None, explorer_context, false, None, 0., window, cx)
 }
 
 /// [`show_context`] with the lazy submenu `hold` held back from the start (see [`MenuView::hold_back`]): taken out before the menu's
 /// window is made, so the window does not open with the row's height and then shrink (issue 368).
 pub fn show_context_holding(menu: Menu, pos: Point<Pixels>, hold: &'static str, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, false, Some(hold), window, cx)
+    show_ex(menu, pos, None, explorer_context, false, Some(hold), 0., window, cx)
 }
 
 /// Opens a file-list context menu with the original app icons.
 pub fn show_context_original_icons(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
     let explorer_context = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-    show_ex(menu, pos, None, explorer_context, true, None, window, cx)
+    show_ex(menu, pos, None, explorer_context, true, None, 0., window, cx)
 }
 
 /// Desktop menus match the Dock's glass in Automatic mode, even when their own window has no glass.
 pub fn show_on_glass(menu: Menu, pos: Point<Pixels>, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
-    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, window, cx)
+    show_ex(menu, pos, Some(crate::settings::glass_available()), false, false, None, 0., window, cx)
 }
 
+/// [`show`] at least `width` wide: a menu of long names (Windows Terminal's profiles, "Developer Command Prompt for VS 18") that
+/// the usual width would cut short. Its submenus are as wide.
+pub fn show_wide(menu: Menu, pos: Point<Pixels>, width: f32, window: &mut Window, cx: &mut App) -> Entity<MenuView> {
+    show_ex(menu, pos, None, false, false, None, width, window, cx)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn show_ex(
     menu: Menu,
     pos: Point<Pixels>,
@@ -329,6 +348,7 @@ fn show_ex(
     explorer_context: bool,
     original_icons: bool,
     hold: Option<&'static str>,
+    min_w: f32,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<MenuView> {
@@ -357,6 +377,7 @@ fn show_ex(
         windows_icons: explorer_context || cx.global::<crate::settings::Settings>().menu_windows_icons,
         background,
         original_icons,
+        min_w,
         glides: RefCell::new(BTreeMap::new()),
         scrolls: RefCell::new(Vec::new()),
     });
@@ -697,6 +718,11 @@ fn open_level(
         } else {
             theme::window_material(background)
         },
+        // GPUI draws a window that is not the active one at 30 frames a second at most (`inactive_frame_interval`, 33 ms), and a
+        // submenu's window never is: the keys stay with the first level. Its highlight then came up to 33 ms after the pointer and
+        // its glide ran in three or four steps, two rows behind a moving pointer (Discord, 2026-12-10: measured with the pointer of a
+        // real hand, the first level drew every 3 ms and the submenu every 33 ms). A menu's window lives only while the menu is open.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let r = cx.open_window(opts, move |w, cx| {
@@ -928,6 +954,21 @@ fn level_height(items: &[Item], quick: bool, m: &Metrics) -> f32 {
     m.pad_y * 2. + if quick { quick_h() } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
 }
 
+/// Where the first level of a menu of height `h` stands inside `ay..=bottom` when it is opened at `py`: below the pointer when it
+/// fits there, above it when it does not, and never off the area. A click within `EDGE` of the top edge used to fall in the "does
+/// not fit below" branch and land on the *bottom* edge, a screen away from the pointer (issue 1795).
+fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
+    let y = if py + h > bottom - EDGE { py - h } else { py };
+    y.clamp(ay + EDGE, (bottom - EDGE - h).max(ay + EDGE))
+}
+
+fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
+    match (open.first(), inlined_at) {
+        (Some(&open_ix), Some(at)) => open_ix < at,
+        _ => false,
+    }
+}
+
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -943,10 +984,14 @@ impl MenuView {
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
         let items = items.clone();
+        let mut at = None;
         let mut root: Vec<Item> = Vec::with_capacity(self.root.len() + items.len());
-        for it in self.root.iter() {
+        for (i, it) in self.root.iter().enumerate() {
             match it {
-                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => root.extend(items.iter().cloned()),
+                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => {
+                    at.get_or_insert(i);
+                    root.extend(items.iter().cloned());
+                }
                 other => root.push(other.clone()),
             }
         }
@@ -956,7 +1001,16 @@ impl MenuView {
         }
         self.root = Rc::new(root);
         self.root_gen += 1;
-        self.open.clear();
+        // keep an open submenu above the inlined placeholder (e.g. Sort or Group on a slow phone background while "more" arrives at
+        // the end, issue 1084), as `set_pending` does when a held-back row joins at the end
+        if !keep_open_before_inlined(&self.open, at) {
+            self.open.clear();
+        }
+        if let Some((0, hl)) = self.hl
+            && hl >= self.root.len()
+        {
+            self.hl = None;
+        }
         self.glides.borrow_mut().clear();
         cx.notify();
     }
@@ -1111,6 +1165,11 @@ impl MenuView {
                     self.hl = Some((self.open.len(), usize::MAX));
                 }
                 self.skip_to_selectable(if key == "down" { 1 } else { -1 }, cx);
+                // a list taller than the screen scrolls with the highlight (discussion 1868: only the mouse moved it). In the liquid
+                // look the highlight's capsule is the list's first child, so the rows come one later.
+                if let Some((lv, ix)) = self.hl {
+                    self.scroll_of(lv).scroll_to_item(ix + usize::from(self.liquid));
+                }
                 cx.notify();
             }
             "right" => {
@@ -1432,7 +1491,7 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
         match item {
             Item::Action { label, icon, hint, mnemonic, enabled, checked, run, side: Some(s) } => {
                 out.push(Item::Action { label, icon, hint, mnemonic, enabled, checked, run, side: None });
-                out.push(Item::Action { label: s.tip, icon: MenuIcon::Lucide(s.icon), hint: None, mnemonic: None, enabled, checked: false, run: s.run, side: None });
+                out.push(Item::Action { label: s.tip, icon: MenuIcon::Lucide(s.icon), hint: s.keys, mnemonic: None, enabled, checked: false, run: s.run, side: None });
             }
             // (a pair row's halves are rows of their own too: the right one first, as they stood before)
             Item::Pair { left, right } => {
@@ -1451,7 +1510,11 @@ fn expand_sides(items: Vec<Item>) -> Vec<Item> {
 /// A row's [`Side`] button: run on its own click (the row's click is not), and the menu closes as after any choice.
 fn side_button(level: usize, ix: usize, s: &Side, p: &Palette, cx: &mut Context<MenuView>) -> AnyElement {
     let run = s.run.clone();
-    let tip: SharedString = format!("{}  (Shift+Enter)", s.tip).into();
+    let tip: SharedString = match &s.keys {
+        Some(k) => format!("{} ({k})  (Shift+Enter)", s.tip),
+        None => format!("{}  (Shift+Enter)", s.tip),
+    }
+    .into();
     let accent = p.accent;
     let moving = s.magic && crate::settings::animations();
     let id = level * 1000 + ix;
@@ -1567,9 +1630,13 @@ fn row_content(
         .into_any_element()
 }
 
-/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14.
+/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14. It folds inside the panel: a menu's
+/// window is the menu and nothing more, so a tip wider than the menu was cut off at the window's edge (issue 1878).
 fn menu_tooltip(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
-    let tooltip = gpui_kit::component::tooltip::Tooltip::new(tip.into());
+    let tip = tip.into();
+    // (the panel's width less the tip's own margin and padding, and a little slack)
+    let room = px(menu_w() - 48.);
+    let tooltip = gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(room).child(tip.clone()));
     if crate::settings::compact_menus() { tooltip.text_size(px(12.)).build(window, cx) } else { tooltip.build(window, cx) }
 }
 
@@ -1593,6 +1660,11 @@ fn lucide_menu_icon(icon: L, explorer_context: bool, original_icons: bool, tint:
 }
 
 impl MenuView {
+    /// The width of every level: the usual one, or more for a menu opened with [`show_wide`].
+    fn width(&self) -> f32 {
+        menu_w().max(self.min_w)
+    }
+
     /// Rects of every visible level inside `area`, for a menu opened at `anchor` (same space:
     /// window-local for the in-window menu, screen for popups). Fixed width + known row heights
     /// mean positions are computed, not measured, so cascading submenus flip left / move up
@@ -1610,12 +1682,9 @@ impl MenuView {
             let (x, y) = match out.last() {
                 None => {
                     let (px_, py_) = (f32::from(anchor.x), f32::from(anchor.y));
-                    let mut x = if px_ + menu_w() > right - EDGE { px_ - menu_w() } else { px_ };
-                    x = x.clamp(ax + EDGE, (right - EDGE - menu_w()).max(ax + EDGE));
-                    let mut y = if py_ + h > bottom - EDGE { py_ - h } else { py_ };
-                    if y < ay + EDGE {
-                        y = (bottom - EDGE - h).max(ay + EDGE);
-                    }
+                    let mut x = if px_ + self.width() > right - EDGE { px_ - self.width() } else { px_ };
+                    x = x.clamp(ax + EDGE, (right - EDGE - self.width()).max(ax + EDGE));
+                    let y = menu_y(ay, bottom, py_, h);
                     (x, y)
                 }
                 Some(prev) => {
@@ -1626,9 +1695,9 @@ impl MenuView {
                     // (a parent that scrolls: where the row is now; the offset is 0 or below)
                     let scrolled = f32::from(self.scroll_of(lv - 1).offset().y);
                     let row_y = py0 + m.pad_y + if parent_quick { quick_h() } else { 0. } + parent[..ix].iter().map(|i| i.height(&m)).sum::<f32>() + scrolled;
-                    let mut x = px0 + menu_w() - 2.;
-                    if x + menu_w() > right - EDGE {
-                        x = px0 - menu_w() + 2.;
+                    let mut x = px0 + self.width() - 2.;
+                    if x + self.width() > right - EDGE {
+                        x = px0 - self.width() + 2.;
                     }
                     x = x.max(ax + EDGE);
                     let mut y = row_y - m.pad_y;
@@ -1641,7 +1710,7 @@ impl MenuView {
                     (x, y)
                 }
             };
-            out.push(Bounds::new(point(px(x), px(y)), size(px(menu_w()), px(h))));
+            out.push(Bounds::new(point(px(x), px(y)), size(px(self.width()), px(h))));
         }
         out
     }
@@ -1716,7 +1785,7 @@ impl Render for MenuView {
                     .absolute()
                     .left(px(x))
                     .top(px(y))
-                    .w(px(menu_w()))
+                    .w(px(self.width()))
                     .rounded(theme::RADIUS)
                     .bg(p.card_bg)
                     .border_1()
@@ -1813,7 +1882,23 @@ fn mnemonic_match(items: &[Item], current_hl: Option<usize>, ch: char) -> Mnemon
 
 #[cfg(test)]
 mod tests {
-    use super::{AfterClose, Capsule, Item, MenuIcon, MnemonicMatch, after_close, capsule_target, level_height, mnemonic_candidates, mnemonic_match, should_reactivate_menu_owner, without_stray_separators};
+    use super::{AfterClose, Capsule, Item, MenuIcon, MnemonicMatch, after_close, capsule_target, expand_sides, level_height, mnemonic_candidates, mnemonic_match, should_reactivate_menu_owner, without_stray_separators};
+
+    /// Issue 1400: with the side buttons shown as rows, "Copy in quotation marks (Ctrl+Alt+C)" was the row's name; the shortcut
+    /// belongs in the row's shortcut column, as the row above it has its own.
+    #[test]
+    fn a_side_button_made_a_row_shows_its_keys_where_rows_do() {
+        let row = Item::action("Copy item path", MenuIcon::None, |_, _| {}).side(gpui_kit::assets::IconName::Quote, "Copy in quotation marks", false, |_, _| {}).side_keys("Ctrl+Alt+C");
+        let rows = expand_sides(vec![row]);
+        let shown: Vec<(String, Option<String>)> = rows
+            .iter()
+            .map(|i| match i {
+                Item::Action { label, hint, .. } => (label.to_string(), hint.as_ref().map(|h| h.to_string())),
+                _ => (String::new(), None),
+            })
+            .collect();
+        assert_eq!(shown, [("Copy item path".to_string(), None), ("Copy in quotation marks".to_string(), Some("Ctrl+Alt+C".to_string()))]);
+    }
 
     #[test]
     fn after_close_restores_refreshes_or_dismisses() {
@@ -1939,5 +2024,42 @@ mod tests {
         assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
         assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
         assert!(light[7] > 200, "foreground stays visible");
+    }
+
+    #[test]
+    fn inlining_late_items_at_the_end_keeps_an_open_submenu_above_them() {
+        use super::keep_open_before_inlined;
+        assert!(keep_open_before_inlined(&[1], Some(5)));
+        assert!(keep_open_before_inlined(&[2, 0], Some(5)));
+        assert!(!keep_open_before_inlined(&[5], Some(5)));
+        assert!(!keep_open_before_inlined(&[6], Some(5)));
+        assert!(!keep_open_before_inlined(&[], Some(5)));
+        assert!(!keep_open_before_inlined(&[1], None));
+    }
+
+    /// Issue 1795: a right click in the top `EDGE` pixels of the screen (the very top of a maximized window) put the menu on the
+    /// screen's bottom edge instead of under the pointer.
+    #[test]
+    fn a_menu_opened_at_the_top_edge_stays_at_the_top() {
+        use super::menu_y;
+        let (ay, bottom, h) = (0., 1080., 600.);
+        for py in [0., 2., 7., 8.] {
+            assert_eq!(menu_y(ay, bottom, py, h), 8., "a click {py} px from the top: the menu hangs from the top edge");
+        }
+        assert_eq!(menu_y(ay, bottom, 100., h), 100., "past the margin the menu is under the pointer");
+    }
+
+    /// The rest of the placement: under the pointer when it fits, above it when it does not, never off the area.
+    #[test]
+    fn a_menu_stays_inside_the_area_around_the_pointer() {
+        use super::menu_y;
+        let (ay, bottom) = (0., 1080.);
+        assert_eq!(menu_y(ay, bottom, 1000., 600.), 400., "near the bottom it opens upwards");
+        assert_eq!(menu_y(ay, bottom, 500., 1064.), 8., "taller than the area: from the top edge, scrolling");
+        assert_eq!(menu_y(ay, bottom, 20., 300.), 20., "room below: under the pointer");
+        assert_eq!(menu_y(ay, bottom, -40., 600.), 8., "the pointer above the area: the top edge, not the bottom");
+        assert_eq!(menu_y(ay, bottom, 1200., 300.), 772., "the pointer below the area: the bottom edge, above it");
+        // a menu at a display that does not start at the screen's top (a monitor above the main one)
+        assert_eq!(menu_y(-1200., -120., -1190., 600.), -1190., "the pointer's own display is the area");
     }
 }

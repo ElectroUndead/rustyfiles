@@ -168,6 +168,24 @@ impl DesktopView {
         }
     }
 
+    /// "Open file location" (issue 1940): the folder that holds the one selected item, with the item selected, in a rustyfiles
+    /// window — a shortcut's target's folder, as Windows' own command opens it. The .lnk is read for its target on the shell thread
+    /// (COM), and the window is started from there, so neither the interface thread nor this one waits for a disk.
+    pub(super) fn open_file_location(&mut self) {
+        let ids = self.selection_ids();
+        let [id] = ids.as_slice() else { return };
+        let Some(path) = self.path_of(id) else { return };
+        std::thread::spawn(move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            rf_win::sta::run(move |_| {
+                let _ = tx.send(rf_win::ctxmenu::open_location(&path));
+            });
+            if let Ok(target) = rx.recv() {
+                crate::dock::actions::run_rustyfiles(crate::dock::actions::show_in_folder_args(&target));
+            }
+        });
+    }
+
     /// Alt+Enter. The window can rename and change attributes, so it opens LOCKED (everything shown, nothing applied) whenever
     /// changing these files is not allowed: in the read-only preview, and for Public Desktop items.
     pub(super) fn properties(&mut self, cx: &mut Context<Self>) {
@@ -489,11 +507,14 @@ impl DesktopView {
 
     // ---------- icons: move, hand over ----------
 
-    /// Moves the icons by `delta` canvas pixels: each lands in the cell its own top-left corner is nearest to (so the group keeps its
-    /// shape), a taken cell sends the icon to the nearest free one. Only our layout file changes.
+    /// Moves the icons by `delta` canvas pixels onto `b.canvas`: each lands in the cell its own top-left corner is nearest to (so the
+    /// group keeps its shape), a taken cell sends the icon to the nearest free one. When any icon came from another monitor, peer views
+    /// refresh so the source monitor stops drawing it. Only our layout file changes.
     pub(super) fn move_icons(&mut self, ids: &[ItemId], delta: (i32, i32), cx: &mut Context<Self>) {
         let Some(b) = self.backend.clone() else { return };
-        if delta == (0, 0) {
+        let from: Vec<(ItemId, usize, rf_core::desktop::geom::Rect)> = ids.iter().filter_map(|i| self.cell_rect_on(i).map(|(mon, r)| (i.clone(), mon, r))).collect();
+        let cross_monitor = from.iter().any(|(_, mon, _)| *mon != b.canvas);
+        if from.is_empty() || (delta == (0, 0) && !cross_monitor) {
             return;
         }
         // with auto arrange on the arrangement decides where an icon stands: it does not land where it is put down
@@ -502,16 +523,19 @@ impl DesktopView {
             return;
         }
         self.touch_layout();
-        let from: Vec<(ItemId, rf_core::desktop::geom::Rect)> = ids.iter().filter_map(|i| self.cell_rect_of(i).map(|r| (i.clone(), r))).collect();
         // the moving icons give up their cells first, so that they can take each other's
-        for (id, _) in &from {
+        for (id, _, _) in &from {
             self.resolved.placed.remove(id);
         }
-        for (id, r) in &from {
+        for (id, _, r) in &from {
             self.store.edit().drop_item(&b.specs, &mut self.resolved, id, b.canvas, r.left + delta.0, r.top + delta.1);
         }
         self.rebuild_placed();
         self.schedule_save(cx);
+        if cross_monitor {
+            // another monitor's window still held these items in its own `resolved`
+            self.refresh_peers(cx);
+        }
         cx.notify();
     }
 
@@ -698,4 +722,46 @@ fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use rf_core::desktop::geom::{Rect, Size};
+    use rf_core::desktop::grid::Grid;
+    use rf_core::desktop::items::ItemId;
+    use rf_core::desktop::layout::{Listing, MonitorSpec};
+    use rf_core::desktop::store::Store;
+
+    #[test]
+    fn moving_item_from_primary_to_secondary_monitor_removes_it_from_primary_view() {
+        let specs = vec![
+            MonitorSpec { device: "PRIMARY".into(), size: Size::new(2560, 1440), scale_percent: 100, work: Rect::new(0, 0, 2560, 1400), primary: true, rect: Rect::new(0, 0, 2560, 1440) },
+            MonitorSpec { device: "SECONDARY".into(), size: Size::new(1920, 1080), scale_percent: 100, work: Rect::new(0, 0, 1920, 1040), primary: false, rect: Rect::new(2560, 0, 4480, 1080) },
+        ];
+        let mut store = Store::default();
+        store.set_auto_arrange(false);
+        let id = ItemId::user("note.txt");
+        let shown = vec![id.clone()];
+        let listing = Listing { shown: &shown, kept: &[], complete: true };
+
+        // Both monitor views start resolved: note.txt is on primary (monitor 0).
+        let mut primary_resolved = store.resolve(&specs, listing, 100);
+        let mut secondary_resolved = store.resolve(&specs, listing, 100);
+        assert_eq!(primary_resolved.placed[&id].monitor, 0);
+        assert_eq!(secondary_resolved.placed[&id].monitor, 0);
+
+        // User drags note.txt onto secondary (monitor 1) at the same local cell coordinates (delta == (0, 0)).
+        let p = secondary_resolved.placed[&id];
+        let src_grid = Grid::new(specs[p.monitor].work, store.metrics_at(specs[p.monitor].scale_percent));
+        let r = src_grid.cell_rect(p.cell).offset(p.dx, p.dy);
+        assert_ne!(p.monitor, 1);
+        secondary_resolved.placed.remove(&id);
+        store.drop_item(&specs, &mut secondary_resolved, &id, 1, r.left, r.top);
+        assert_eq!(secondary_resolved.placed[&id].monitor, 1);
+
+        // Peer refresh recomputes primary view against shared store: primary no longer keeps note.txt.
+        primary_resolved = store.resolve(&specs, listing, 101);
+        assert_eq!(primary_resolved.placed[&id].monitor, 1);
+        assert_eq!(secondary_resolved.placed[&id].monitor, 1);
+    }
 }

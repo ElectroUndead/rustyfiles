@@ -102,6 +102,72 @@ fn file_picture_key(pane: bool, dir: &Path, name: &str, modified_ms: &impl Hash,
 /// Changes when the icons of customised folders are to be asked for again (`refresh_folder_icons`).
 static FOLDER_ICON_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// The generic pictures (a file type's icon, a folder's, a shell item's: every key outside the thumbnails' LRU) made in any window,
+/// for the first frame of the next one. Each window keeps a cache of its own, so a new window drew its rows with our placeholder
+/// icons and swapped in Windows' a moment later: the window kept changing for ~30 ms after the list was there (a start handed to the
+/// running app: 95 ms against an empty folder's 55, where Arke took 82; the speed test of 2026-12-08). These are few and small.
+static SHARED_ICONS: Mutex<Option<HashMap<u64, Arc<RenderImage>>>> = Mutex::new(None);
+const SHARED_ICONS_LIMIT: usize = 4096;
+
+fn shared_icon(key: u64) -> Option<Arc<RenderImage>> {
+    SHARED_ICONS.lock().ok()?.as_ref()?.get(&key).cloned()
+}
+
+fn share_icon(key: u64, img: &Arc<RenderImage>) {
+    if let Ok(mut g) = SHARED_ICONS.lock() {
+        let map = g.get_or_insert_with(HashMap::new);
+        if map.len() >= SHARED_ICONS_LIMIT {
+            map.clear();
+        }
+        map.insert(key, img.clone());
+    }
+}
+
+fn forget_shared_icons() {
+    if let Ok(mut g) = SHARED_ICONS.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = SHARED_THUMBS.lock() {
+        *g = None;
+    }
+}
+
+/// The thumbnails (and per-file icons) made last in any window, for the next window, as [`SHARED_ICONS`] does for the generic ones:
+/// a folder of pictures opened again in a new window drew its tiles a moment after the window was there (the speed test of
+/// 2026-12-08: 90 ms against Arke's 76). These are big, so only the latest `SHARED_THUMBS_BYTES` are kept, the oldest going first;
+/// each window still keeps its own within its budget.
+struct SharedThumbs {
+    map: HashMap<u64, (Arc<RenderImage>, usize)>,
+    order: std::collections::VecDeque<u64>,
+    bytes: usize,
+}
+static SHARED_THUMBS: Mutex<Option<SharedThumbs>> = Mutex::new(None);
+const SHARED_THUMBS_BYTES: usize = 48 << 20;
+
+fn shared_thumb(key: u64) -> Option<(Arc<RenderImage>, usize)> {
+    SHARED_THUMBS.lock().ok()?.as_ref()?.map.get(&key).cloned()
+}
+
+fn share_thumb(key: u64, img: &Arc<RenderImage>, bytes: usize) {
+    if bytes > SHARED_THUMBS_BYTES / 8 {
+        return;
+    }
+    let Ok(mut g) = SHARED_THUMBS.lock() else { return };
+    let t = g.get_or_insert_with(|| SharedThumbs { map: HashMap::new(), order: std::collections::VecDeque::new(), bytes: 0 });
+    if let Some((_, old)) = t.map.insert(key, (img.clone(), bytes)) {
+        t.bytes -= old.min(t.bytes);
+        t.order.retain(|k| *k != key);
+    }
+    t.order.push_back(key);
+    t.bytes += bytes;
+    while t.bytes > SHARED_THUMBS_BYTES {
+        let Some(k) = t.order.pop_front() else { break };
+        if let Some((_, b)) = t.map.remove(&k) {
+            t.bytes -= b.min(t.bytes);
+        }
+    }
+}
+
 type FolderCheckKey = (PathBuf, i64, u32, u32);
 static FOLDER_CHECK_DONE: OnceLock<Mutex<HashMap<FolderCheckKey, bool>>> = OnceLock::new();
 static FOLDER_CHECK_BUSY: OnceLock<Mutex<HashSet<FolderCheckKey>>> = OnceLock::new();
@@ -109,6 +175,9 @@ const FOLDER_CHECK_LIMIT: usize = 4096;
 /// [`ImageCache::folder_names_icon`]'s answers and the folders being read for it.
 static NAMES_ICON_DONE: OnceLock<Mutex<HashMap<(PathBuf, u32), bool>>> = OnceLock::new();
 static NAMES_ICON_BUSY: OnceLock<Mutex<HashSet<(PathBuf, u32)>>> = OnceLock::new();
+/// Cached per-generation check for whether a pinned/sidebar folder has a user-chosen `desktop.ini` icon.
+static CUSTOM_ICON_DONE: OnceLock<Mutex<HashMap<(PathBuf, u32), bool>>> = OnceLock::new();
+static CUSTOM_ICON_BUSY: OnceLock<Mutex<HashSet<(PathBuf, u32)>>> = OnceLock::new();
 
 fn remember_folder_check(key: FolderCheckKey, found: bool) {
     let map = FOLDER_CHECK_DONE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -180,11 +249,20 @@ pub(crate) fn to_render_image(b: &Bgra) -> Option<Arc<RenderImage>> {
 
 impl ImageCache {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::make(false, cx)
+    }
+
+    /// The cache of the desktop of rustyfiles as the shell: its workers at normal priority (see `ThumbPool::with_priority`).
+    pub fn new_foreground(cx: &mut Context<Self>) -> Self {
+        Self::make(true, cx)
+    }
+
+    fn make(foreground: bool, cx: &mut Context<Self>) -> Self {
         let (tx, mut rx) = mpsc::unbounded::<Response>();
         let workers = std::thread::available_parallelism().map(|n| (n.get() / 4).clamp(2, 4)).unwrap_or(2);
         // video thumbnails from our own engine (rf-win does not know it; see video_thumb.rs)
         crate::video_thumb::register();
-        let pool = ThumbPool::new(workers, move |r| {
+        let pool = ThumbPool::with_priority(workers, foreground, move |r| {
             let _ = tx.unbounded_send(r);
         });
         let task = cx.spawn(async move |this, cx| {
@@ -215,6 +293,11 @@ impl ImageCache {
                                         c.thumb_cost = c.thumb_cost - cost(u.1) + cost(bytes);
                                         u.1 = bytes;
                                         c.thumb_ready += 1;
+                                        // the next window starts with it too (`SHARED_THUMBS`)
+                                        share_thumb(r.key, &img, bytes);
+                                    } else {
+                                        // a generic picture: the next window starts with it (`SHARED_ICONS`)
+                                        share_icon(r.key, &img);
                                     }
                                     Slot::Ready(img)
                                 }
@@ -270,6 +353,8 @@ impl ImageCache {
     /// dropped, pixel bytes of the tracked ones). Memory only: no file is touched, and Windows' own
     /// thumbnail cache is not asked about.
     pub fn clear_all(&mut self, cx: &mut Context<Self>) -> (usize, usize) {
+        // (the other windows' generic pictures too: asked again, as this window's are)
+        forget_shared_icons();
         let mut images = 0usize;
         let mut dropped_keys = Vec::new();
         let evicted = &mut self.evicted;
@@ -317,6 +402,20 @@ impl ImageCache {
         match self.map.get(&key) {
             Some(Slot::Ready(img)) => Some(img.clone()),
             Some(Slot::Pending) | Some(Slot::Failed) => None,
+            None if !is_thumb && let Some(img) = shared_icon(key) => {
+                self.map.insert(key, Slot::Ready(img.clone()));
+                Some(img)
+            }
+            None if is_thumb && let Some((img, bytes)) = shared_thumb(key) => {
+                // charged to this window's budget like one it made itself
+                if let Some(u) = self.thumb_use.get_mut(&key) {
+                    self.thumb_cost = self.thumb_cost - cost(u.1) + cost(bytes);
+                    u.1 = bytes;
+                }
+                self.thumb_ready += 1;
+                self.map.insert(key, Slot::Ready(img.clone()));
+                Some(img)
+            }
             None => {
                 self.map.insert(key, Slot::Pending);
                 self.pool.request(make());
@@ -385,7 +484,10 @@ impl ImageCache {
         if let Some(f) = crate::themes::icon_file(e.is_dir(), &e.ext, shell_own_picture(e)) {
             return self.theme_icon(f, size, cx);
         }
-        let unique = shell_own_picture(e);
+        // an SFTP item: its type's icon, from a local stand-in (its address is a web one to the shell: a globe, which went into the
+        // picture every plain folder and every file of its type shares, issue 1379)
+        let remote = rf_win::sftp::is_sftp(dir);
+        let unique = shell_own_picture(e) && !remote;
         let key = if unique && e.is_dir() {
             // (with the folder's time and attributes: an icon chosen later changes one of them, and the old picture is not kept)
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
@@ -400,7 +502,7 @@ impl ImageCache {
         } else {
             key_of(&[&"ext", &&*e.ext, &size])
         };
-        let path = dir.join(&*e.name);
+        let path = if remote { rf_win::thumbs::stand_in(e.is_dir(), &e.ext) } else { dir.join(&*e.name) };
         // Per-file icons (exe/lnk/…) are unbounded in number: keep them in the LRU too.
         let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), unique);
         self.evict_over_budget();
@@ -441,37 +543,61 @@ impl ImageCache {
         PackPicture::Pending
     }
 
-    /// Whether the folder `path`'s `desktop.ini` names an icon (`IconResource` / `IconFile`: Downloads, Documents, a folder given a
-    /// picture under Properties > Customize). Read on a worker: `false` until it is known, and the cache notifies when it lands.
-    /// The folder tree draws Windows' picture only for such a folder (issue 225: `Program Files` is read-only, the mark of a
-    /// customised folder, but has no picture of its own, and stood in the tree with Windows 10's old folder among ours).
-    pub fn folder_names_icon(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+    fn cached_folder_flag(
+        &self,
+        done_cell: &'static OnceLock<Mutex<HashMap<(PathBuf, u32), bool>>>,
+        busy_cell: &'static OnceLock<Mutex<HashSet<(PathBuf, u32)>>>,
+        path: &Path,
+        cx: &mut Context<Self>,
+        check: impl FnOnce(&Path) -> bool + Send + 'static,
+    ) -> bool {
         let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
         let key = (path.to_path_buf(), generation);
-        let done = NAMES_ICON_DONE.get_or_init(|| Mutex::new(HashMap::new()));
+        let done = done_cell.get_or_init(|| Mutex::new(HashMap::new()));
         if let Some(found) = done.lock().unwrap().get(&key) {
             return *found;
         }
-        let busy = NAMES_ICON_BUSY.get_or_init(|| Mutex::new(HashSet::new()));
+        let busy = busy_cell.get_or_init(|| Mutex::new(HashSet::new()));
         if busy.lock().unwrap().insert(key.clone()) {
             let folder = key.0.clone();
-            let task = cx.background_spawn(async move { rf_win::folder_custom::folder_icon_info(&folder).is_some() });
+            let task = cx.background_spawn(async move { check(&folder) });
             cx.spawn(async move |this, cx| {
                 let found = task.await;
                 let _ = this.update(cx, |_, cx| {
-                    let mut done = NAMES_ICON_DONE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+                    let mut done = done_cell.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
                     if done.len() >= FOLDER_CHECK_LIMIT {
                         done.clear();
                     }
                     done.insert(key.clone(), found);
                     drop(done);
-                    NAMES_ICON_BUSY.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&key);
+                    busy_cell.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&key);
                     cx.notify();
                 });
             })
             .detach();
         }
         false
+    }
+
+    /// Whether the folder `path`'s `desktop.ini` names an icon (`IconResource` / `IconFile`: Downloads, Documents, a folder given a
+    /// picture under Properties > Customize). Read on a worker: `false` until it is known, and the cache notifies when it lands.
+    /// The folder tree draws Windows' picture only for such a folder (issue 225: `Program Files` is read-only, the mark of a
+    /// customised folder, but has no picture of its own, and stood in the tree with Windows 10's old folder among ours).
+    pub fn folder_names_icon(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        self.cached_folder_flag(&NAMES_ICON_DONE, &NAMES_ICON_BUSY, path, cx, |folder| {
+            rf_win::folder_custom::folder_icon_info(folder).is_some()
+        })
+    }
+
+    /// Returns the custom `desktop.ini` icon for `path` (off-thread check, non-blocking) when `path` is marked as
+    /// customised and specifies a user-chosen icon rather than a stock Windows folder icon.
+    pub fn custom_folder_icon_ui(&mut self, path: &Path, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if path.parent().is_none() {
+            return None;
+        }
+        self.cached_folder_flag(&CUSTOM_ICON_DONE, &CUSTOM_ICON_BUSY, path, cx, folder_has_custom_icon_on_disk)
+            .then(|| self.shell_icon_ui(&path.to_string_lossy(), px, cx))
+            .flatten()
     }
 
     /// `desktop.ini` is only read on a worker. Until it lands, prefer the pack: a real custom icon flips the row back
@@ -708,7 +834,7 @@ impl ImageCache {
         // draws: issue 307): its own picture when it has one. Until that is known, and when it has none, a tile shows what it would
         // for any other file (the theme's, the pack's or the type's icon, below); the pane, which asks urgently, shows its own.
         // (not on an FTP server: every file would be downloaded to look for a picture in it)
-        if crate::icons::may_have_thumbnail(e) && !rf_win::ftp::is_ftp(dir) {
+        if crate::icons::may_have_thumbnail(e) && !rf_win::ftp::is_remote(dir) {
             let key = file_picture_key(urgent, dir, &e.name, &e.modified_ms, key_size);
             let path = dir.join(&*e.name);
             let own = self.lookup(
@@ -740,14 +866,17 @@ impl ImageCache {
             PackPicture::Pending => return None,
             PackPicture::Native => {}
         }
+        // An SFTP item: no content picture (the file is on the server) and no icon of its own, only its type's, from a local stand-in
+        // as in `native_icon` (its address is a web one to the shell: a globe in every tile and in the preview pane, issue 1379)
+        let sftp = rf_win::sftp::is_sftp(dir);
         // In native mode (or when the pack has no folder icon), a plain folder at >= 64px shows Explorer's folder preview.
-        let own = shell_own_picture(e);
+        let own = shell_own_picture(e) && !sftp;
         let folder_preview = e.is_dir()
             && size >= FOLDER_PREVIEW_MIN
             && !own
-            && !rf_win::ftp::is_ftp(dir)
+            && !rf_win::ftp::is_remote(dir)
             && !crate::nav_touch::may_hold_archive(dir);
-        let wants_thumb = crate::icons::has_sure_thumbnail(e) || folder_preview;
+        let wants_thumb = (crate::icons::has_sure_thumbnail(e) && !sftp) || folder_preview;
         let per_file = wants_thumb || own;
         let key = if per_file && e.is_dir() && !wants_thumb {
             let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
@@ -759,7 +888,7 @@ impl ImageCache {
         } else {
             key_of(&[&"extL", &&*e.ext, &key_size])
         };
-        let path = dir.join(&*e.name);
+        let path = if sftp { rf_win::thumbs::stand_in(e.is_dir(), &e.ext) } else { dir.join(&*e.name) };
         let kind = if wants_thumb { Kind::Thumbnail } else { Kind::Icon };
         // every per-file picture (an exe's or a shortcut's icon too) is in the LRU, or browsing
         // folders of programs would keep them all until the app closes
@@ -769,6 +898,8 @@ impl ImageCache {
                 let mut req = Request::new(key, path, size, kind);
                 req.urgent = urgent && wants_thumb;
                 req.fit = fit;
+                // a shortcut's, a program's own icon: kept in our thumbnail files (see rf-win's `make_or_read`)
+                req.keep_icon = own && !wants_thumb && !e.is_dir();
                 req
             },
             per_file,
@@ -783,7 +914,9 @@ impl ImageCache {
     /// What a tile shows until its own picture comes, and the preview pane for what has none.
     pub fn windows_icon(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         let key_size = (size, None::<u32>);
-        let own = shell_own_picture(e);
+        // (an SFTP item: its type's, from a local stand-in, as in `native_icon`)
+        let sftp = rf_win::sftp::is_sftp(dir);
+        let own = shell_own_picture(e) && !sftp;
         let key = if own {
             key_of(&[&"winIconOwn", &dir, &&*e.name, &e.modified_ms, &e.attrs, &key_size])
         } else if e.is_dir() {
@@ -791,7 +924,7 @@ impl ImageCache {
         } else {
             key_of(&[&"winIconExt", &&*e.ext, &key_size])
         };
-        let path = dir.join(&*e.name);
+        let path = if sftp { rf_win::thumbs::stand_in(e.is_dir(), &e.ext) } else { dir.join(&*e.name) };
         let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), own);
         if own {
             self.evict_over_budget();
@@ -878,6 +1011,17 @@ pub(crate) fn folder_keeps_shell_icon(dir: &Path, e: &Entry) -> bool {
         return false;
     }
     folder_path_keeps_shell_icon(&dir.join(&*e.name), e.modified_ms, e.attrs)
+}
+
+fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    let marked = std::fs::metadata(path).is_ok_and(|m| {
+        use std::os::windows::fs::MetadataExt;
+        folder_has_own_icon(m.file_attributes())
+    });
+    #[cfg(not(target_os = "windows"))]
+    let marked = false;
+    marked && rf_win::folder_custom::folder_icon_info(path).is_some_and(|info| folder_icon_is_real(&info, path))
 }
 
 pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs: u32) -> bool {
@@ -1081,5 +1225,34 @@ mod tests {
         refresh_folder_icons();
         assert!(!folder_keeps_shell_icon(&root, &e()), "F5/Properties rereads the ini");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn custom_folder_icon_on_disk_respects_attributes_and_real_icons() {
+        let root = std::env::temp_dir().join(format!(
+            "rf-pinned-custom-icon-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let custom = root.join("Custom");
+        let unmarked = root.join("Unmarked");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::create_dir_all(&unmarked).unwrap();
+        let icon = root.join("pin.ico");
+        std::fs::write(&icon, b"ico").unwrap();
+
+        rf_win::folder_custom::set_folder_icon(&custom, Some((&icon.to_string_lossy(), 0))).unwrap();
+        assert!(super::folder_has_custom_icon_on_disk(&custom));
+
+        // Unmarked folders (no READONLY/SYSTEM attribute) must not load desktop.ini icons.
+        std::fs::write(unmarked.join("desktop.ini"), format!("[.ShellClassInfo]\nIconResource={},0\n", icon.display())).unwrap();
+        assert!(!super::folder_has_custom_icon_on_disk(&unmarked));
+
+        // Stock localized Windows folder icons (e.g. Downloads/Documents) yield to Lucide defaults.
+        rf_win::folder_custom::set_folder_icon(&custom, Some((r"C:\Windows\System32\imageres.dll", -112))).unwrap();
+        assert!(!super::folder_has_custom_icon_on_disk(&custom));
+
+        let _ = rf_win::folder_custom::set_folder_icon(&custom, None);
+        assert!(!super::folder_has_custom_icon_on_disk(&custom));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

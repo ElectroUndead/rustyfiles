@@ -3,10 +3,10 @@
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
@@ -127,6 +127,111 @@ pub fn is_announced(what: &str) -> bool {
     }
 }
 
+/// The instance of `app` runs with higher rights than this process (it was started as administrator, this one was not): its mutex
+/// is there but this process may not open it, and its pipe refuses this process as well. Such a launch used to run as a second first
+/// instance and leave its main process and DirectLook behind (issue 1732).
+///
+/// The mutex alone did not tell it on a reporter's PC (issue 1732, 1.2.0): the elevated tree came from the logon task, and a normal
+/// launch beside it still became a second instance, with no "refused" from the mutex. [`elevated_copy_runs`] looks at the processes.
+pub fn runs_elevated_elsewhere(app: &str) -> bool {
+    let (mutex_name, _) = names_for(app);
+    let w = wide(&mutex_name);
+    let refused = unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                false
+            }
+            Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    };
+    refused
+}
+
+/// Another `rustyfiles.exe` of this very program, in this session, runs elevated while this process does not. A scan of the process
+/// list: asked only when the hand-over found nobody to talk to.
+pub fn elevated_copy_runs() -> bool {
+    !elevation_of(None).unwrap_or(false) && same_program_runs_elevated()
+}
+
+/// Whether the process `pid` (this one for `None`) runs elevated: `None` when its token cannot be read.
+fn elevation_of(pid: Option<u32>) -> Option<bool> {
+    use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain queries; every handle opened here is closed here.
+    unsafe {
+        let process = match pid {
+            None => GetCurrentProcess(),
+            Some(p) => OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, p).ok()?,
+        };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        if pid.is_some() {
+            let _ = CloseHandle(process);
+        }
+        if !opened {
+            return None;
+        }
+        let mut e = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, Some(&mut e as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+        let _ = CloseHandle(token);
+        ok.ok().map(|_| e.TokenIsElevated != 0)
+    }
+}
+
+/// Another process of this very program file, in this session, that runs elevated (or whose token this process may not read).
+fn same_program_runs_elevated() -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    let Ok(me) = std::env::current_exe() else { return false };
+    let Some(my_name) = me.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+    let image_of = |pid: u32| -> Option<std::path::PathBuf> {
+        // SAFETY: the handle is closed before returning
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+            let _ = CloseHandle(h);
+            ok.then(|| std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+        }
+    };
+    // SAFETY: a snapshot of the process list, closed at the end
+    unsafe {
+        let mine = GetCurrentProcessId();
+        let mut session = 0u32;
+        let _ = ProcessIdToSessionId(mine, &mut session);
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more && !found {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let pid = e.th32ProcessID;
+            if pid != mine && String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase() == my_name {
+                let mut s = u32::MAX;
+                let same_session = ProcessIdToSessionId(pid, &mut s).is_ok() && s == session;
+                let same_file = image_of(pid).is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&me.to_string_lossy()));
+                found = same_session && same_file && elevation_of(Some(pid)).unwrap_or(true);
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+/// A plain Windows message box with an OK button: for the few words said before any window of the app exists.
+pub fn notice(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    let (t, x) = (wide(title), wide(text));
+    unsafe {
+        let _ = MessageBoxW(None, PCWSTR(x.as_ptr()), PCWSTR(t.as_ptr()), MB_OK | MB_ICONINFORMATION);
+    }
+}
+
 /// Blocks until the announcement of `what` is taken back or its owner is gone. `false` at once when nothing is announced.
 pub fn wait_until_gone(what: &str) -> bool {
     let w = presence_name(what);
@@ -236,8 +341,30 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
         .name("rf-instance-pipe".into())
         .spawn(move || {
             let w = wide(&pipe_name);
-            let make = || unsafe { CreateNamedPipeW(PCWSTR(w.as_ptr()), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 0, 64 * 1024, 0, None) };
-            let mut listening = make();
+            let make = |first: bool| unsafe {
+                let access = if first { PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_INBOUND };
+                CreateNamedPipeW(
+                    PCWSTR(w.as_ptr()),
+                    access,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    0,
+                    64 * 1024,
+                    0,
+                    None,
+                )
+            };
+            let mut listening = make(true);
+            // (the first instance is refused while a pipe of this name still exists: a copy that just ended, on a restart or an
+            // update, can hold its pipe for a moment after its mutex is free. Waiting it out keeps this copy reachable; giving up
+            // at once would leave it with no pipe for the rest of its life, so every later start would open a new copy.)
+            for _ in 0..30 {
+                if !listening.is_invalid() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                listening = make(true);
+            }
             loop {
                 let pipe = listening;
                 if pipe.is_invalid() {
@@ -249,7 +376,7 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
                 }
                 // The NEXT instance is made before this client is served: while this one is read and closed there is always a pipe
                 // of this name (busy for a moment, which a sender waits out; never gone, which a sender takes for "nobody there").
-                listening = make();
+                listening = make(false);
                 // Read each client on its own thread so a stalled client can't block the next one.
                 let raw = pipe.0 as isize;
                 let cb = on_message.clone();

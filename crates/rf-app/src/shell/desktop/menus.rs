@@ -30,6 +30,8 @@ type Me = WeakEntity<DesktopView>;
 /// Shell verbs shown as our own commands (or that make no sense here), hidden from "Show more options": `ctx_menu.rs`'s list.
 const HIDDEN_VERBS: &[&str] = &[
     "open",
+    // (ours: "Dosya konumunu aç", so the shell's copy would be a second row of the same name)
+    "opencontaining",
     "opennewwindow",
     "opennewtab",
     "opennewprocess",
@@ -67,6 +69,7 @@ fn icon(l: L) -> MenuIcon {
 fn item_of(me: &Me, cmd: ItemCmd, cx: &App) -> Item {
     match cmd {
         ItemCmd::Open => Item::action(t!("Aç"), icon(L::SquareArrowOutUpRight), act(me, |v, w, cx| v.open_selection(w, cx))).hint(crate::keymap_editor::menu_keys("Enter", cx)),
+        ItemCmd::OpenLocation => Item::action(t!("Dosya konumunu aç"), icon(L::FolderOpen), act(me, |v, _, _| v.open_file_location())),
         ItemCmd::OpenWith => Item::action(t!("Birlikte aç…"), icon(L::AppWindow), act(me, |v, _, cx| v.open_with_selection(cx))),
         ItemCmd::CreateShortcut => Item::action(t!("Kısayol oluştur"), icon(L::Link), act(me, |v, _, cx| v.create_shortcuts(cx))),
         ItemCmd::EmptyBin => Item::action(t!("Geri Dönüşüm Kutusu'nu boşalt"), icon(L::Trash), act(me, |v, _, cx| v.empty_bin(cx))),
@@ -422,6 +425,10 @@ fn invoke_shell(me: &Me, session: u64, id: u32, cx: &mut App) {
             Ok(Some(MenuOutcome::Rename)) => v.rename_from_menu(cx),
             // what the shell did (a deletion, a new item) is seen by the folder watcher; a list again does no harm
             Ok(Some(MenuOutcome::Invoked(_))) => v.refresh(cx),
+            // a shortcut's "Open file location": its target in a rustyfiles window, selected (Windows' own opened File Explorer first)
+            Ok(Some(MenuOutcome::OpenLocation(target))) => {
+                crate::dock::actions::run_rustyfiles(crate::dock::actions::show_in_folder_args(&target));
+            }
             _ => {}
         });
     })

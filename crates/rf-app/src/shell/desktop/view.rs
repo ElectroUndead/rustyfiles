@@ -198,6 +198,9 @@ pub struct DesktopView {
     wall_busy: bool,
     /// ... and which wallpaper setting it was made for, so that a picture of the old setting is thrown away.
     wall_gen: u64,
+    /// Cover mode: a live wallpaper app is actively drawing behind this monitor's cover window, so
+    /// this view leaves its background transparent instead of drawing the static wallpaper.
+    live_active: bool,
     // misc
     wrap: HashMap<WrapKey, Lines>,
     /// How many lines each item's label has in the last frame (its click area follows).
@@ -258,7 +261,7 @@ impl DesktopView {
 
     /// What both kinds of view start with: the picture cache, the link to the Status Center, and the channel the worker threads report on.
     fn start(cx: &mut Context<Self>) -> (Entity<ImageCache>, mpsc::UnboundedSender<Msg>) {
-        let images = cx.new(ImageCache::new);
+        let images = cx.new(ImageCache::new_foreground);
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
         // the file operations the desktop starts report to the Status Center, whose button and flyout belong to main windows: this
         // view shows the running one and the failures in its own strip
@@ -374,6 +377,7 @@ impl DesktopView {
             wall_asked: None,
             wall_busy: false,
             wall_gen: 0,
+            live_active: false,
             wrap: HashMap::new(),
             line_counts: HashMap::new(),
             touched: false,
@@ -405,6 +409,19 @@ impl DesktopView {
         }
     }
 
+    /// Cover mode: whether a live wallpaper app is actively drawing on this monitor right now.
+    /// While `false`, the cover draws the user's normal static wallpaper instead of blackness.
+    pub fn set_live_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.live_active == active {
+            return;
+        }
+        self.live_active = active;
+        if active {
+            self.drop_wallpaper(cx);
+        }
+        cx.notify();
+    }
+
     /// The Desktop folders changed (the host's watcher heard it once, for all the monitors' views).
     pub fn items_changed(&mut self, changes: Vec<ItemChange>, cx: &mut Context<Self>) {
         self.on_msg(Msg::Changed(changes), cx);
@@ -420,8 +437,22 @@ impl DesktopView {
     pub fn monitors_changed(&mut self, infos: Vec<rf_win::desktop::monitors::MonitorInfo>, key: &str, cx: &mut Context<Self>) {
         let Some(b) = self.backend.clone() else { return };
         let Some(canvas) = infos.iter().position(|m| m.device_key == key) else { return };
-        self.backend = Some(Arc::new(b.with_monitors(infos, canvas)));
-        self.wall_asked = None;
+        let next = b.with_monitors(infos, canvas);
+        let old_spec = b.specs.get(b.canvas);
+        let new_spec = next.specs.get(next.canvas);
+        let own_geometry_changed = match (old_spec, new_spec) {
+            (Some(a), Some(c)) => a.size != c.size || a.rect != c.rect || a.scale_percent != c.scale_percent,
+            _ => true,
+        };
+        let virtual_layout_changed = self
+            .wall_src
+            .as_ref()
+            .is_some_and(|w| w.position == rf_core::desktop::placement::Position::Span || w.position == rf_core::desktop::placement::Position::Tile)
+            && b.specs.iter().map(|s| (&s.device, s.rect)).ne(next.specs.iter().map(|s| (&s.device, s.rect)));
+        self.backend = Some(Arc::new(next));
+        if own_geometry_changed || virtual_layout_changed {
+            self.wall_asked = None;
+        }
         self.recompute(cx);
     }
 
@@ -485,13 +516,19 @@ impl DesktopView {
                 self.recompute(cx);
             }
             Msg::Wallpaper(wp) => {
+                let target = self.backend.as_ref().and_then(|b| b.infos.get(b.canvas).map(|m| (m.rect, m.device_key.clone(), b.canvas)));
+                let unchanged = self.wall_src.as_ref().zip(target).is_some_and(|(old, (rect, dev, canvas))| {
+                    wall::same_for_monitor(old, &wp, rect, &dev, canvas, self.cover.is_some())
+                }) && (self.wall.is_some() || self.wall_asked.is_some());
                 self.wall_src = Some(*wp);
-                self.wall_gen += 1;
-                self.wall_asked = None;
-                if let Some(w) = &mut self.wall {
-                    w.size = Size::default(); // the picture is asked for again at the size it is shown at
+                if !unchanged {
+                    self.wall_gen += 1;
+                    self.wall_asked = None;
+                    if let Some(w) = &mut self.wall {
+                        w.size = Size::default(); // the picture is asked for again at the size it is shown at
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             }
             Msg::VirtualNames(v) => {
                 self.virtual_names.extend(v);
@@ -618,6 +655,19 @@ impl DesktopView {
         self.tl = Some(tl);
     }
 
+    /// The cell's rectangle with the free offset of a not-aligned item, in its own monitor's canvas pixels.
+    pub(super) fn cell_rect_on(&self, id: &ItemId) -> Option<(usize, Rect)> {
+        let p = self.resolved.placed.get(id)?;
+        let b = self.backend.as_ref()?;
+        if p.monitor == b.canvas {
+            let g = self.grid.as_ref()?;
+            return Some((p.monitor, g.cell_rect(p.cell).offset(p.dx, p.dy)));
+        }
+        let spec = b.specs.get(p.monitor)?;
+        let g = Grid::new(spec.work, self.store.get().metrics_at(spec.scale_percent));
+        Some((p.monitor, g.cell_rect(p.cell).offset(p.dx, p.dy)))
+    }
+
     /// The cell's rectangle with the free offset of a not-aligned item, in canvas pixels.
     pub(super) fn cell_rect_of(&self, id: &ItemId) -> Option<Rect> {
         let g = self.grid.as_ref()?;
@@ -667,6 +717,18 @@ impl DesktopView {
     /// The wallpaper is wanted at `want` pixels. ONE picture is made at a time: decoding a large picture takes a hundred megabytes and
     /// seconds of a core, so a window that is dragged to a new size must not start another while the last one is still running. A
     /// request that comes in meanwhile is only noted; when the running one ends, the newest is started.
+    /// Releases any decoded static wallpaper texture when live wallpaper mode leaves the cover transparent.
+    fn drop_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if self.wall.is_none() && self.wall_asked.is_none() {
+            return;
+        }
+        self.wall_asked = None;
+        self.wall_gen = self.wall_gen.wrapping_add(1);
+        if let Some(old) = self.wall.take() {
+            cx.defer(move |cx| cx.drop_image(old.image, None));
+        }
+    }
+
     fn want_wallpaper(&mut self, want: Size, cx: &mut Context<Self>) {
         if self.wall_src.is_none() || self.backend.is_none() {
             return;
@@ -707,12 +769,24 @@ impl DesktopView {
                 return;
             };
             let canvas = b.canvas;
+            // the primary monitor's picture gives the colour Windows paints a bare desktop with (see rf-win's `desktop_colour`)
+            let primary = target.as_ref().is_none_or(|(r, _)| r.left == 0 && r.top == 0);
             let rendered = cx
                 .background_spawn(async move {
-                    match (cover, target) {
+                    let rendered = match (cover, target) {
                         (true, Some((rect, device))) => wall::render_cover(&wp, rect, &device, canvas, want, cache_dir),
                         _ => wall::render(&wp, canvas, want, cache_dir),
+                    };
+                    if primary
+                        && rendered.note.is_none()
+                        && rf_win::shellhost::mode::detect() == rf_win::shellhost::ShellMode::Shell
+                        && let Some(rgb) = rf_win::desktop_colour::average(&rendered.bitmap.data)
+                        && let Some(dir) = crate::settings::app_dir()
+                        && rf_win::desktop_colour::keep(&dir, rgb)
+                    {
+                        log::info!("desktop: the bare desktop's colour is the wallpaper's now ({})", rf_win::desktop_colour::format(rgb));
                     }
+                    rendered
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -727,7 +801,9 @@ impl DesktopView {
                         // the GPU atlas keeps an uploaded image until it is told to let go
                         cx.defer(move |cx| cx.drop_image(old.image, None));
                     }
-                } else if v.wall_asked.is_some_and(|a| a != want && v.wall.as_ref().is_none_or(|w| w.size != a)) || v.wall_gen != gen_now {
+                } else if v.wall_asked.is_some()
+                    && (v.wall_asked.is_some_and(|a| a != want && v.wall.as_ref().is_none_or(|w| w.size != a)) || v.wall_gen != gen_now)
+                {
                     // the size (or the setting) changed while this one was being made: the newest is wanted now
                     v.start_wallpaper(cx);
                 }
@@ -871,7 +947,10 @@ impl DesktopView {
         let image = self.icon_for(it, frame, cx);
         let visual: AnyElement = match image {
             Some(im) => img(im).size(px(icon_l)).object_fit(ObjectFit::Contain).into_any_element(),
-            None => Self::fallback_icon(it, icon_l, p.dark),
+            None => {
+                crate::shell::timing::icon_pending(&it.name);
+                Self::fallback_icon(it, icon_l, p.dark)
+            }
         };
         let label_top = self.map.len(tl.label_top() as f32);
         let label: AnyElement = match (&renaming, &lines) {
@@ -1066,6 +1145,7 @@ impl DesktopView {
 impl Render for DesktopView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        crate::shell::timing::mark("desktop: first render");
         if !std::mem::replace(&mut self.focused_once, true) {
             window.focus(&self.focus, cx);
             cx.observe_window_activation(window, |this, window, cx| {
@@ -1097,29 +1177,35 @@ impl Render for DesktopView {
         // cover mode: the window is the monitor less one pixel row, and the canvas is the whole monitor: shown 1:1, never scaled by that row
         self.map = if self.cover.is_some() { Mapping::full(canvas_px, window.scale_factor()) } else { Mapping::new(canvas_px, (vw, vh), window.scale_factor()) };
         let (sw, sh) = self.map.shown_size();
-        // the wallpaper is made for the physical size it is shown at
-        let want = Size::new((sw * window.scale_factor()).round().max(1.0) as u32, (sh * window.scale_factor()).round().max(1.0) as u32);
-        self.want_wallpaper(want, cx);
+        let (show_ext, thumbs, radius) = {
+            let settings = cx.global::<crate::settings::Settings>();
+            (settings.show_extensions, settings.show_thumbnails, f32::from(settings.desktop_corner_radius))
+        };
+        let live_wallpaper = self.cover.is_some() && self.live_active;
+        if live_wallpaper {
+            self.drop_wallpaper(cx);
+        } else {
+            // the wallpaper is made for the physical size it is shown at
+            let want = Size::new((sw * window.scale_factor()).round().max(1.0) as u32, (sh * window.scale_factor()).round().max(1.0) as u32);
+            self.want_wallpaper(want, cx);
+        }
 
-        let settings = cx.global::<crate::settings::Settings>();
-        let (show_ext, thumbs) = (settings.show_extensions, settings.show_thumbnails);
         let frame = match (self.tl, self.backend.as_ref()) {
             (Some(tl), Some(b)) => Some(Frame { p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
             _ => None,
         };
 
-        // the wallpaper, or the background colour until it is there
+        // the wallpaper, or the background colour until it is there (omitted while live wallpaper apps draw behind the transparent cover)
         let bg = self.wall_src.as_ref().map_or(Rgb(32, 32, 32), |w| w.background);
         // Rounded corners, when the setting asks for them, with black behind them: all four, also where two monitors meet (the
         // user's choice). The radius is in logical px, so it looks the same on every monitor's scale. The bottom pixel row is not
         // this window's (`cover::geometry`); the black under the bottom corners there is `rf_win::desktop::cornerpatch`.
-        let radius = cx.try_global::<crate::settings::Settings>().map_or(0.0, |s| f32::from(s.desktop_corner_radius));
-        let wallpaper: AnyElement = match &self.wall {
+        let wallpaper: Option<AnyElement> = (!live_wallpaper).then(|| match &self.wall {
             Some(w) => img(w.image.clone()).absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).object_fit(ObjectFit::Fill).rounded(px(radius)).into_any_element(),
             None => div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(rgb_of(bg)).rounded(px(radius)).into_any_element(),
-        };
+        });
         // (what shows behind a rounded corner: black, as a screen's own corner would be)
-        let behind = (radius > 0.0).then(|| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(gpui_kit::black()));
+        let behind = (!live_wallpaper && radius > 0.0).then(|| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(gpui_kit::black()));
 
         let mut tiles: Vec<AnyElement> = Vec::new();
         let mut ghosts: Vec<AnyElement> = Vec::new();
@@ -1132,6 +1218,7 @@ impl Render for DesktopView {
             let ro = self.read_only();
             let hot: Option<ItemId> = self.drag.as_ref().and_then(|d| d.over.as_ref().filter(|o| drop::lights_up(&d.ids, o, d.files, ro)).map(|o| o.id.clone()));
             let order: Vec<(usize, DesktopItem)> = self.placed.iter().filter_map(|pl| self.by_id.get(&pl.id).map(|i| (*i, self.items[*i].clone()))).collect();
+            crate::shell::timing::frame_begin();
             for (ix, it) in &order {
                 let Some(cell) = self.cell_rect_of(&it.id) else { continue };
                 let at_rest = !dragging.contains(&it.id);
@@ -1142,6 +1229,7 @@ impl Render for DesktopView {
                     ghosts.push(self.tile(*ix, it, cell, delta, Look::Ghost, false, frame, window, cx));
                 }
             }
+            crate::shell::timing::frame_done(order.len());
             // where the grabbed icon would land, outlined, unless the pointer is over something that takes the files
             if let (Some(d), Some(g)) = (self.drag.as_ref(), self.grid.as_ref())
                 && let Some(cell) = self.cell_rect_of(&d.grabbed)
@@ -1209,8 +1297,9 @@ impl Render for DesktopView {
             .w_full()
             .h(px(vh))
             .flex_shrink_0()
-            .overflow_hidden()
-            .bg(p.card_bg)
+            .overflow_hidden();
+        let area = if live_wallpaper { area } else { area.bg(p.card_bg) };
+        let area = area
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.on_background_down(ev, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right(window, cx)))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.on_wheel(ev, cx)))
@@ -1218,7 +1307,7 @@ impl Render for DesktopView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.on_external_drop_background(paths, window, cx)))
             .child(events)
             .children(behind)
-            .child(wallpaper)
+            .children(wallpaper)
             .children(tiles)
             .children(outline)
             .children(ghosts)

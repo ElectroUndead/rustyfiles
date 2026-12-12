@@ -21,6 +21,18 @@ pub enum ThemePref {
     Black,
 }
 
+impl ThemePref {
+    /// The value as settings.toml stores it, which is also what an add-on is given in `--theme`.
+    pub fn code(self) -> &'static str {
+        match self {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
+            ThemePref::Black => "black",
+        }
+    }
+}
+
 /// Generic file icons: the shell's current pictures or a freedesktop pack in `icon-themes/`.
 /// Old settings have no key and stay on `Windows`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -44,6 +56,17 @@ pub enum DualPaneClose {
     Left,
     /// The pane that is not in use: the one with the focus stays.
     Inactive,
+}
+
+/// Which programs' commands the right-click menu lists: those of Windows 11's new menu (packaged apps: Terminal, Notepad, NanaZip…),
+/// those of the classic menu (the shell extensions "Show more options" lists, Windows' own among them), or both, as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProgramCommands {
+    #[default]
+    Both,
+    NewMenu,
+    Classic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -119,6 +142,20 @@ pub struct NamedSession {
     pub tabs: Vec<String>,
     pub panes: Vec<SessionPane>,
     pub active: usize,
+    /// Which of the tabs were pinned or had a name of their own (see [`SessionTabMark`]).
+    pub marks: Vec<SessionTabMark>,
+}
+
+/// A tab of the saved session that is pinned or has a name of its own. Kept apart from `session_tabs` (a list of places) so a settings
+/// file from before tabs could be pinned or named still loads: it simply has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionTabMark {
+    /// The tab it belongs to: an index into `session_tabs`.
+    pub tab: usize,
+    pub pinned: bool,
+    /// The name the user gave the tab ("" = none, the folder's name shows).
+    pub name: String,
 }
 
 /// The second pane of a tab in the saved session (issue 20: a window split in two came back with one pane, at the left pane's
@@ -168,6 +205,38 @@ pub enum DockMagnify {
     /// To 1.55 times, like the Mac's dock.
     #[default]
     Full,
+}
+
+/// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor (or always when `dock_backdrop_always` is on; issue 984).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockMaximizedBackdrop {
+    /// No backdrop strip behind the floating islands.
+    #[default]
+    Off,
+    /// Liquid HyperGlass bar stretching from the middle island's rounded glass to fill the reserved band borderlessly.
+    MergeBar,
+    /// Live DWM Acrylic blur with a subtle theme tint.
+    Blur,
+    /// Seamless opaque theme bar with smooth fade.
+    Solid,
+}
+
+impl DockMaximizedBackdrop {
+    /// Whether the backdrop host's background tasks should run (nothing runs while Off; issue 1065).
+    pub fn is_on(self) -> bool {
+        self != DockMaximizedBackdrop::Off
+    }
+
+    /// Whether this choice depends on watching for maximised windows (`ZoomWatch` in `dock::thin`; unnecessary while `always` keeps the bar shown).
+    pub fn needs_maximized_watch(self, always: bool) -> bool {
+        self.is_on() && !always
+    }
+
+    /// Whether this choice may be selected in Settings while `always` ("Always one bar") is on (`Off` is disabled while always-on).
+    pub fn allowed_when_always(self, always: bool) -> bool {
+        !always || self.is_on()
+    }
 }
 
 impl DockMagnify {
@@ -513,6 +582,9 @@ pub struct MenuPrefs {
     pub compress: bool,
     /// "Dönüştür": pictures into another format, next to the originals (the converter).
     pub convert: bool,
+    /// The convert ring: resting while dragging files over the folder they come from shows their target formats around the
+    /// pointer, and letting go on one converts them (the converter's step 1c, Filee-style).
+    pub convert_ring: bool,
     pub tags: bool,
     /// "Seç": select all, none, invert (Discord, 2026-11-29: "a new context sub menu that gives you options to quickly select/de-select
     /// items without having to rely on keyboard shortcuts").
@@ -524,15 +596,26 @@ pub struct MenuPrefs {
     /// "Yazdır" in the first menu for files Windows can print (issue 1125: "a print shop"). Off by default: it is otherwise under
     /// "Show more options", and most people print from the program.
     pub print: bool,
+    /// "Klasöre taşı": the selection into one of this folder's own folders, or into a new one (pull request 1103). Off by default,
+    /// as a new row of the item menu is.
+    pub move_to: bool,
     /// Shell extensions under "Show more options" (off = listed at the bottom of the menu).
     pub shell_submenu: bool,
     /// A program that puts the same command into Windows 11's new menu and into the classic one (NanaZip does) is listed once: with
     /// this on the classic entry is the one kept, else the new one, as Windows' own first menu shows it. A user on Discord,
     /// 2026-11-24: "Only one item should be present, and we need a switch to select the preference (classic vs. modern)".
     pub prefer_classic_commands: bool,
+    /// Which programs' commands are listed (Settings › Menu): both menus', Windows 11's new menu's, or the classic one's.
+    pub program_commands: ProgramCommands,
+    /// Programs' commands left out one by one (Settings › Menu › "Hidden commands"), by name: without access keys, a trailing
+    /// ellipsis or case, as `ctx_menu::plain_title` gives it.
+    pub hidden_commands: Vec<String>,
     /// A right click opens Windows' classic menu (the one Shift+right-click gives) instead of ours: for those who set Windows 11 to
     /// the classic menu everywhere (Discord, 2026-11-29).
     pub always_classic: bool,
+    /// Shift+right-click opens Windows' classic menu, as it did until issue 833 (off: rustyfiles' menu with every command, which the
+    /// settings and tips had promised).
+    pub shift_classic: bool,
     /// A right click on Home's recent items opens rustyfiles' own menu, as on any file, instead of Windows' (issue 594).
     pub home_recent_own_menu: bool,
     /// An item's menu is built in the background once the pointer rests on it, so that a right click on it opens at once (the
@@ -559,15 +642,20 @@ impl Default for MenuPrefs {
             pin: true,
             compress: true,
             convert: true,
+            convert_ring: true,
             tags: true,
             select: true,
             shelf: true,
             terminal: true,
             send_to: true,
             print: false,
+            move_to: false,
             shell_submenu: true,
             prefer_classic_commands: false,
+            program_commands: ProgramCommands::Both,
+            hidden_commands: Vec::new(),
             always_classic: false,
+            shift_classic: false,
             home_recent_own_menu: false,
             prepare_on_hover: false,
             open: true,
@@ -729,6 +817,11 @@ pub struct Settings {
     pub explorer_sidebar_width: Option<f32>,
     /// Sidebar sections the user turned off ("drives", "cloud", "libraries", "network", "tags").
     pub sidebar_hidden: Vec<String>,
+    /// Sidebar sections folded shut with a click on their heading ("pinned", "folders", "drives", "devices", "cloud", "libraries",
+    /// "network", "tags"): the heading stays, the rows under it go (issues 351 and 1050). Not a choice of Settings but where the user left the
+    /// sidebar, kept across starts like its width.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sidebar_folded: Vec<String>,
     /// The sidebar's text size, percent of the usual like `text_percent` (87, 93, 100, 112 or 125); 0 = the same as the window's
     /// (issue 266: the sidebar denser without the rest of the window changing).
     #[serde(skip_serializing_if = "is_zero_u16")]
@@ -739,6 +832,9 @@ pub struct Settings {
     /// The sidebar's rows halfway between the normal and the compact ones (off; discussion 879). `sidebar_compact` wins when both
     /// are on.
     pub sidebar_medium: bool,
+    /// The fourth sidebar density choice: shorter rows, no row gaps and smaller section spacing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_extra_compact: bool,
     /// Folders of the user's own listed in the sidebar's Drives section after the drives (issue 408: a folder a phone is synced to,
     /// a share used every day).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -780,6 +876,9 @@ pub struct Settings {
     pub toolbar_icon_size: ToolbarIconSize,
     /// The command bar's pictures are Windows' own (the Explorer look's) in the other look too (issue 382). Off.
     pub toolbar_windows_icons: bool,
+    /// The sidebar's rows (and the folder tree's drives) have Windows' own pictures, as in the Explorer look, in the other look
+    /// too (issue 1211). Off.
+    pub sidebar_windows_icons: bool,
     /// The command bar's pictures in the accent colour, as Files draws them (issue 413). Off.
     pub toolbar_accent_icons: bool,
     /// Windows File Explorer's pictures in the context menus without the rest of its look (issue 407). Off.
@@ -810,6 +909,8 @@ pub struct Settings {
     /// The tabs of the last session that were split in two: the second pane of each (see [`SessionPane`]). A tab that is not named
     /// here had one pane.
     pub session_panes: Vec<SessionPane>,
+    /// The tabs of the last session that were pinned or named (see [`SessionTabMark`]).
+    pub session_tab_marks: Vec<SessionTabMark>,
     /// Sessions saved by name (the tab strip's menu: "Save session…", "Open session").
     pub saved_sessions: Vec<NamedSession>,
     /// User pins. `None` = the default known folders.
@@ -828,8 +929,15 @@ pub struct Settings {
     /// The user's own programs for kinds of files (Settings > File types; `rf_core::openrules`): the first program of a list opens
     /// such a file on a double click, all of them stand first under "Open with". Only rustyfiles follows them.
     pub open_rules: Vec<rf_core::openrules::OpenRule>,
+    /// Whether a file Windows opens in one of its own packaged apps (Photos, Media Player) goes to that app on its own, without its
+    /// folder (Settings › File types; issues 936 and 1449). Off: the app is told about the folder's other pictures, so Previous and
+    /// Next walk the folder as they do from Explorer, and Windows asks "Is this from a trusted source?" for every file that carries
+    /// a download mark, because that way of opening it ends before the app looks. On: the file goes to the app through the shell,
+    /// as "Open with" does, and Windows does not ask; Previous and Next stay inside that one picture.
+    pub open_packaged_alone: bool,
     /// Closing the last window keeps rustyfiles in the notification area (Files' "leave app
-    /// running in the background"): the next window opens instantly.
+    /// running in the background"): the next window opens instantly. On for a new install since 2026-12-10 (a folder opened from
+    /// scratch took several times as long, and the speed tests people ran showed that start); a settings file keeps its own value.
     pub run_in_background: bool,
     /// Status bar: listing time and the GPU/CPU renderer badge (developer info).
     pub show_perf_info: bool,
@@ -867,6 +975,8 @@ pub struct Settings {
     /// The one-time move from "details" to "adaptive" (0.3.3) has been made.
     pub adaptive_offered: bool,
     pub show_extensions: bool,
+    /// Hide shortcut extensions (`.lnk`, `.url`, `.pif`, `.appref-ms`) in folder views even while `show_extensions` is on. Off by default.
+    pub hide_shortcut_extensions: bool,
     /// Custom shortcuts: keystroke → action, e.g. `"ctrl-k" = "NewFolder"` (names as in the
     /// command palette's actions; `rustyfiles::` prefix optional). Applied at startup.
     pub keybindings: std::collections::BTreeMap<String, String>,
@@ -911,6 +1021,8 @@ pub struct Settings {
     pub menu_show_all: bool,
     /// A new tab (Ctrl+T, the + button) puts the keyboard in the address bar, ready for a typed or pasted path (issue 240).
     pub new_tab_address: bool,
+    /// Backspace opens the parent folder instead of going back in history (PR 1248). Off.
+    pub backspace_to_parent: bool,
     /// Switch to tabs 1–9 with Ctrl+1..9 (like Firefox). On by default.
     pub ctrl_number_tabs: bool,
     /// When `ctrl_number_tabs` is on, Ctrl+9 jumps to the last tab (like Firefox); off: jumps to the 9th tab.
@@ -945,6 +1057,8 @@ pub struct Settings {
     /// dragged (issue 284: "I kept trying to drag the middle divider, but I cannot"). 0.5 is the middle.
     pub dual_pane_split: f32,
     pub menu: MenuPrefs,
+    /// The conversion dialogs' kept rows, by family and format ("picture:JPEG"): see `convert_defaults`.
+    pub convert_defaults: std::collections::BTreeMap<String, Vec<usize>>,
     pub smooth_scroll: bool,
 
     // ---- Appearance
@@ -977,6 +1091,9 @@ pub struct Settings {
     /// The command bar stays on Home too, greyed out, in every look (the Windows look always keeps it, issue 229): with Home in one
     /// pane and a folder in the other, focusing one or the other no longer moves both lists up and down (off; discussion 1234).
     pub commandbar_on_home: bool,
+    /// The same choice in the Windows File Explorer look, kept apart because that look has always kept the bar on Home (issue 229):
+    /// on by default, so nothing changes for anyone; off hides it on Home in that look too (issue 1734).
+    pub commandbar_on_home_explorer_look: bool,
     /// The search of an Open/Save dialog starts over every indexed drive (the globe as it was last left in a dialog; discussion
     /// 1231). Not a choice of Settings: where the user left the globe.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -992,6 +1109,11 @@ pub struct Settings {
     /// rows next to each other are told apart.
     #[serde(default)]
     pub alternating_rows: bool,
+    /// "Recent changes heatmap" (Sort and group menu, Settings → Appearance): every item's box is lightly tinted by how recently it
+    /// was modified or created, on One Commander's scale: red for what changed just now, through orange, yellow, green and blue, to
+    /// violet for five years ago, so what changed lately stands out. Off by default.
+    #[serde(default)]
+    pub heatmap: bool,
     /// Lines of a name under a tile in the grid (2 to 4; issue 452: two cut long names short). The row grows by a line each.
     pub tile_name_lines: u8,
     /// A line with the size under each tile's name in the grid (off; discussion 529: Cards show it, the grid did not). A folder's
@@ -1032,6 +1154,8 @@ pub struct Settings {
     pub text_percent: u16,
     pub show_toolbar: bool,
     pub show_statusbar: bool,
+    /// Show the combined duration of selected video/audio files in the status bar. Off by default.
+    pub statusbar_media_duration: bool,
 
     // ---- Layout
     /// One layout/sort for every folder (off = each folder remembers its own).
@@ -1090,6 +1214,9 @@ pub struct Settings {
     pub tabs_fit_names: bool,
     /// The List layout fills each column from top to bottom and scrolls sideways, as Explorer's List does (issue 170).
     pub list_columns_first: bool,
+    /// How wide each item of the List (filled row by row) is: a stop of the Size slider, `folder_view::LIST_WIDTHS` and then "as wide
+    /// as the longest name". 1, the width the List always had, unless the slider was moved (issue 797).
+    pub list_item_width: u8,
     /// Ctrl+wheel steps through the layouts (Details, List, Cards, Grid, Columns) and Ctrl+Shift+wheel through the sizes of the one
     /// shown (issue 333). Off: Ctrl+wheel zooms as in Explorer, from the details list into the grid and through its sizes.
     pub ctrl_wheel_layouts: bool,
@@ -1108,9 +1235,11 @@ pub struct Settings {
     /// Typing in a folder's list filters it by name (the filter bar opens with the letters); off: typing selects the item whose
     /// name starts with them. Issue 106.
     pub type_to_filter: bool,
+    /// Opt-in filter navigation: Up/Down select results while the filter keeps keyboard focus.
+    pub filter_arrow_navigation: bool,
     /// Typing in a folder's list goes into the search box instead (Discord, 2026-11-30: "like File Pilot, start typing and it
     /// searches"): the folder is filtered live by the letters and Enter searches its subfolders too, as the search box always does.
-    /// Wins over `type_to_filter`; Settings shows the two as one three-way choice.
+    /// Wins over `type_to_filter`; Settings shows the typing modes as one choice.
     pub type_to_search: bool,
     pub double_click_up: bool,
     /// In the Details and Columns views a press on the empty space of a row starts a selection box, as in Explorer (issue 239). Off:
@@ -1131,6 +1260,9 @@ pub struct Settings {
     /// once, in a few milliseconds, without walking the disk (`rf_win::everything`). A folder it does not know is walked only with
     /// `calculate_folder_sizes` on, or when its size is asked for by hand.
     pub folder_sizes_everything: bool,
+    /// Disk usage's Duplicates tab leaves out files under this many MB (0: every file that is not empty). 1 MB by default, as agreed
+    /// in issue 1378: small files are many, take long to compare and free little.
+    pub duplicates_min_mb: u32,
     /// Folders show their size on disk (files rounded up to whole clusters) instead of the sum
     /// of their file sizes.
     pub folder_size_on_disk: bool,
@@ -1164,8 +1296,28 @@ pub struct Settings {
     /// The limit of those files in MB; `None` = the default, 512 MB, and no key in the file.
     pub thumb_disk_mb: Option<u32>,
     pub show_libraries: bool,
+    /// A "Kullanıcı klasörleri" section in the sidebar, under the pinned folders: Desktop, Downloads, Documents, Pictures, Music and
+    /// Videos apart from the pins, as Explorer listed them under "This PC" before Windows 11 put them with the pins. Each is where
+    /// Windows has it now (a folder moved to another drive or into a sync folder too). Off by default; the pins stay as they are.
+    pub sidebar_user_folders: bool,
     /// HyperDownload's row stands with the pinned folders, at the top of the sidebar, instead of above the Recycle Bin.
     pub hd_pinned_top: bool,
+    /// HyperDownload's page opens in its own window, not in a tab (off; Discord, 2026-12-09: "opens hyperdownload in a separate window,
+    /// which could then be enabled or disabled as needed").
+    pub hd_own_window: bool,
+    /// Legacy switch migrated into `sidebar_recycle_place = "list"` on load; kept so older files still read cleanly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_bin_in_list: bool,
+    /// Where the Recycle Bin sits in the sidebar: at the bottom above Settings, in the scrollable list under tags
+    /// (with HyperDownload), or among the pinned folders (PR 847).
+    #[serde(skip_serializing_if = "SidebarRecyclePlace::is_bottom")]
+    pub sidebar_recycle_place: SidebarRecyclePlace,
+    /// Position among pinned folders when `sidebar_recycle_place == Pinned`; absent means the bottom, including after HyperDownload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recycle_pin_position: Option<usize>,
+    /// A newer version of an installed add-on is installed by itself, once HyperDownload is not downloading anything (the user,
+    /// 2026-12-08). Off: the status bar says it is there and one click installs it.
+    pub addons_auto_update: bool,
     /// Each drive in the sidebar says how much of it is used, in numbers ("238 GB / 500 GB"), under its bar. Issue 167.
     pub sidebar_drive_space: bool,
     /// Each drive in the sidebar has its capacity bar under its name (on; discussion 830 asked for a switch to hide them).
@@ -1198,6 +1350,9 @@ pub struct Settings {
     pub quick_extract: QuickExtract,
     /// What a drag without Ctrl or Shift does (issue 466).
     pub plain_drag: PlainDrag,
+    /// Files dragged over a folder and held there for a moment open that folder (a list row, a sidebar place, a tree row), as in
+    /// Finder, so the drop can go deeper (`spring_load`).
+    pub spring_folders: bool,
     /// Thumbnails of camera JPEGs and RAW files from the preview inside the file (`rf_win::embedded_thumb`) instead of the shell's
     /// decode of the whole picture. On unless the settings file says `own_thumbnails = false` (no switch in Settings: it is the
     /// way back to the shell's thumbnails should a camera's files come out wrong).
@@ -1229,6 +1384,9 @@ pub struct Settings {
     pub ide_path: String,
     /// "Open in Terminal" starts this program (a path or a name such as `cmd.exe`); empty: Windows Terminal, else PowerShell (issue 224).
     pub terminal_path: String,
+    /// The Windows Terminal profile "Open in Terminal" opens (its GUID, or its name for one without), when `terminal_path` is
+    /// Windows Terminal; empty: Windows Terminal's own default profile.
+    pub terminal_profile: String,
     /// The program "Edit" (F4) opens files with: empty is Notepad (Discord, 2026-11-23: "select an alternative editor (e.g. Sublime
     /// Text, Notepad++, VS Code)").
     pub text_editor_path: String,
@@ -1246,6 +1404,9 @@ pub struct Settings {
     pub directlook_enabled: bool,
     /// Space hands the file to QuickLook (QL-Win) instead of DirectLook (`quicklook`).
     pub space_quicklook: bool,
+    /// A double click (or Enter) on a picture shows it in DirectLook instead of handing it to the system's photo viewer, so a
+    /// folder of pictures can be flipped through with the preview's arrows.
+    pub look_pictures_open: bool,
 
     // ---- Quick search (quick_search.rs)
     /// A global shortcut opens the quick search: apps, files, bookmarks, the web.
@@ -1255,6 +1416,8 @@ pub struct Settings {
     pub web_search: WebSearch,
     /// Chrome's and Edge's bookmarks are searched too (read on this PC only).
     pub quick_search_bookmarks: bool,
+    /// Maximum file and folder matches shown in HyperSearch (issue 1847).
+    pub quick_search_file_limit: usize,
     /// With nothing typed, HyperSearch lists what was opened lately; off: it shows nothing until something is typed (issue 41:
     /// "Add an option to show/hide recent searches").
     pub quick_search_recent: bool,
@@ -1267,6 +1430,10 @@ pub struct Settings {
     pub dock_enabled: bool,
     /// The dock keeps other windows from going under it (it registers as an application desktop toolbar).
     pub dock_reserve: bool,
+    /// Backdrop strip behind the Dock in the reserved screen band while a maximised window is on that monitor.
+    pub dock_maximized_backdrop: DockMaximizedBackdrop,
+    /// Keep the chosen backdrop bar active even without a maximised window (still hidden in full screen and while tucked; issue 984).
+    pub dock_backdrop_always: bool,
     /// Place the dock on the bottom or right edge.
     pub dock_position: DockPosition,
     /// The city the dock's weather is for. Empty: no weather and no network request.
@@ -1281,6 +1448,9 @@ pub struct Settings {
     /// The dock's network and volume symbols open our own control centre (on). Off: the old behaviour, they send Win+A (Windows' quick
     /// settings).
     pub dock_own_control_centre: bool,
+    /// Our control centre's volume slider plays Windows' Default Beep when the volume is changed, as Windows 10's taskbar slider did
+    /// (off; PR 1435).
+    pub dock_volume_preview_sound: bool,
     /// The parts of our control centre the user hid (Settings > Dock): names of `dock::cc_model::PARTS` (a tile, a card, the row of
     /// quick buttons) and of single quick buttons (`Quick::key`). Empty: everything the machine has is shown.
     pub dock_cc_hidden: Vec<String>,
@@ -1297,6 +1467,10 @@ pub struct Settings {
     /// The left and the right island are as tall as the middle one (off: they are lower, as they always were). While the dock is thin
     /// under a maximised window all three are the thin height either way.
     pub dock_side_tall: bool,
+    /// When on (default), the left and right islands follow `dock_size`; when off, they use `dock_side_size` independently.
+    pub dock_side_same: bool,
+    /// Independent scale for the left and right islands in percent (75..=150; used when `dock_side_same` is false).
+    pub dock_side_size: u8,
     /// The dock hides at the bottom of the screen and comes up when the pointer reaches the edge (off; issue 112). It reserves no
     /// band then: windows use the whole screen.
     pub dock_autohide: bool,
@@ -1326,6 +1500,9 @@ pub struct Settings {
     /// A thin "Show desktop" strip at the right end of the primary monitor's right island, after the bell, as on Windows' taskbar (off;
     /// issue 127).
     pub dock_show_desktop: bool,
+    /// Task Manager from the Dock (the menu of a right click on an island's empty glass, Start) is the HyperTask add-on when it is
+    /// installed, not Windows' own (off; issue 1096).
+    pub dock_hypertask: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
     /// The battery button shows the percentage under its symbol, and both take a colour when it runs low or charges (off). A user
@@ -1336,10 +1513,19 @@ pub struct Settings {
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
     /// "I would like to see apps pinned appearing on the left dock when they are not open".
     pub dock_pins_left: bool,
-    /// The middle island without the Recycle Bin and Downloads (off; a Discord request, 2026-11-28).
+    /// Legacy combined switch migrated into `dock_hide_recycle_bin` and `dock_hide_downloads` on load; kept so older files still read cleanly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dock_hide_places: bool,
+    /// The middle island without the Recycle Bin (off by default).
+    pub dock_hide_recycle_bin: bool,
+    /// The middle island without the Downloads folder (off by default).
+    pub dock_hide_downloads: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
+    /// In our Alt+Tab switcher the card under the pointer becomes the selection, and letting go of Alt goes to it (off: the pointer
+    /// only lights a card, the keys keep the selection). Both ways were asked for on Discord: a hand resting on the mouse took the
+    /// selection from the keys (2026-12-04, 2026-12-06), and pointing at a card was how others chose (2026-12-07).
+    pub dock_switcher_hover_selects: bool,
     /// The badges programs put on their taskbar buttons (a chat's unread count) are shown on their icons in the dock (off; issue 705).
     /// They come through the tray host (`rf_win::dock::badges`), so only while it runs.
     pub dock_app_badges: bool,
@@ -1370,11 +1556,19 @@ pub struct Settings {
     pub dock_magnify: DockMagnify,
     /// Resting the pointer on a running app's icon in the dock shows a preview of its windows (on; the dock itself is opt-in). Off: nothing.
     pub dock_hover_previews: bool,
+    /// A middle click on a window's card in the hover preview asks that window to close, as on Windows' taskbar (off).
+    pub dock_preview_middle_close: bool,
     /// A right click on an app's icon in the dock opens the dock's own app menu (on). Off: it does nothing, as before.
     pub dock_app_menu: bool,
+    /// A right click in the room between two islands of the dock, or between the dock and the edge it stands at, opens the dock's own
+    /// menu, the one of the empty glass (off). Off: the click goes to what is behind the dock, the desktop's menu on the bare desktop.
+    /// On, that room takes every other click too.
+    pub dock_gap_menu: bool,
     /// While a window is maximised on the dock's monitor the middle island drops to the side islands' height, the band it reserves
     /// shrinks with it, and it grows back when the pointer comes near (on; the dock itself is opt-in). Off: the dock of before.
     pub dock_thin_when_maximized: bool,
+    /// Opt-in: contract the middle island horizontally while thin.
+    pub dock_compact_when_thin: bool,
     /// The Start panel shows "Önerilenler" (the documents opened most recently) under the pinned apps (on). Off: the section is not
     /// drawn and the pinned grid takes its room.
     pub dock_start_recommended: bool,
@@ -1408,6 +1602,13 @@ pub struct Settings {
     /// Explorer's taskbar windows (and with them its notification icons) are hidden while the dock runs and shown again when it stops;
     /// only with rustyfiles-shellguard.exe running as the safety net (see `shell/taskbar_hide.rs`).
     pub shell_hide_taskbar: bool,
+    /// With `shell_hide_taskbar`: Explorer's own auto-hide is NOT turned on, so the hidden taskbar does not slide up when the pointer
+    /// touches the screen's edge (off: the auto-hide is turned on, as before; see `shell/taskbar_hide.rs`).
+    pub shell_taskbar_fully_hidden: bool,
+    /// With `shell_hide_taskbar`: Windows keeps its minimize and restore flight, to where the window's button is on the hidden taskbar
+    /// (off: the dock's shell hook drops that flight, as since 1.1.6; Discord, 2026-12-10: "app windows lose their transitions").
+    /// See `shell/taskbar_hide.rs`.
+    pub dock_minimize_flight: bool,
     /// Every screen snip is also saved to Pictures\Screenshots without asking (off: it is only copied to the clipboard, and the
     /// notice's Kaydet button saves it by hand). See `snip/`.
     pub snip_autosave: bool,
@@ -1434,6 +1635,9 @@ pub struct Settings {
     /// All four corners of every monitor, black behind them (`rf_core::desktop::corners` for the bottom pixel row). An experiment
     /// to go with the dock's round islands.
     pub desktop_corner_radius: u8,
+    /// Leaves rustyfiles' desktop cover transparent so live wallpaper / widget apps (Wallpaper Engine, Lively, Rainmeter) show
+    /// behind the icons, and starts the shell-mode `Progman` / `WorkerW` host when Explorer is not running (issues #1310, #961, #332).
+    pub desktop_live_wallpaper: bool,
     /// A request, taken once: the next time rustyfiles' own desktop starts, it takes the icon positions of Windows' desktop again (as the
     /// first start does) and clears this. Off by itself afterwards.
     pub desktop_copy_windows: bool,
@@ -1486,6 +1690,25 @@ pub enum FerryVisibility {
     Everyone,
 }
 
+/// Where the Recycle Bin sits in the sidebar (PR 847).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarRecyclePlace {
+    /// At the bottom of the sidebar, above Settings, staying put while the list scrolls.
+    #[default]
+    Bottom,
+    /// In the scrollable sidebar list, under the tags (HyperDownload moves there with it unless pinned).
+    List,
+    /// Among the pinned folders at the top of the sidebar, reorderable.
+    Pinned,
+}
+
+impl SidebarRecyclePlace {
+    fn is_bottom(&self) -> bool {
+        matches!(self, Self::Bottom)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -1506,8 +1729,10 @@ impl Default for Settings {
             sidebar_text_percent: 0,
             sidebar_compact: false,
             sidebar_medium: false,
+            sidebar_extra_compact: false,
             explorer_sidebar_width: None,
             sidebar_hidden: Vec::new(),
+            sidebar_folded: Vec::new(),
             drive_places: Vec::new(),
             drive_place_icons: Vec::new(),
             home_hidden: Vec::new(),
@@ -1520,6 +1745,7 @@ impl Default for Settings {
             toolbar_look: Vec::new(),
             toolbar_icon_size: ToolbarIconSize::Medium,
             toolbar_windows_icons: false,
+            sidebar_windows_icons: false,
             toolbar_accent_icons: false,
             menu_windows_icons: false,
             toolbar_extra: Vec::new(),
@@ -1531,6 +1757,7 @@ impl Default for Settings {
             restore_session: true,
             session_tabs: Vec::new(),
             session_panes: Vec::new(),
+            session_tab_marks: Vec::new(),
             session_active: 0,
             saved_sessions: Vec::new(),
             pinned: None,
@@ -1539,7 +1766,8 @@ impl Default for Settings {
             hidden_places: Vec::new(),
             accent_color: String::new(),
             open_rules: Vec::new(),
-            run_in_background: false,
+            open_packaged_alone: false,
+            run_in_background: true,
             show_perf_info: false,
             notify_long_ops: true,
             sound_long_ops: false,
@@ -1559,6 +1787,7 @@ impl Default for Settings {
             tip_answered_ms: 0,
             adaptive_offered: false,
             show_extensions: true,
+            hide_shortcut_extensions: false,
             keybindings: Default::default(),
             dialog_folders: Default::default(),
             dialog_last_folders: Default::default(),
@@ -1577,6 +1806,7 @@ impl Default for Settings {
             menu_side_buttons: true,
             menu_show_all: false,
             new_tab_address: false,
+            backspace_to_parent: false,
             ctrl_number_tabs: true,
             ctrl_9_last_tab: true,
             pages_in_new_tab: false,
@@ -1591,6 +1821,7 @@ impl Default for Settings {
             dual_pane_tab_titles: false,
             dual_pane_split: 0.5,
             menu: MenuPrefs::default(),
+            convert_defaults: Default::default(),
             smooth_scroll: true,
             show_scrollbar: true,
             scrollbar_always: false,
@@ -1604,10 +1835,12 @@ impl Default for Settings {
             compact_menus: false,
             commandbar_over_list: false,
             commandbar_on_home: false,
+            commandbar_on_home_explorer_look: true,
             picker_search_everywhere: false,
             command_bar_height: 0,
             compact_items: false,
             alternating_rows: false,
+            heatmap: false,
             tile_name_lines: 2,
             tile_size_line: false,
             video_badge: true,
@@ -1630,6 +1863,7 @@ impl Default for Settings {
             text_percent: 100,
             show_toolbar: true,
             show_statusbar: true,
+            statusbar_media_duration: false,
             sync_layout: false,
             default_sort: rf_core::SortKey::Name,
             default_sort_desc: false,
@@ -1659,6 +1893,7 @@ impl Default for Settings {
             select_on_hover: false,
             tabs_fit_names: false,
             list_columns_first: false,
+            list_item_width: 1,
             ctrl_wheel_layouts: false,
             recent_arrivals: true,
             tab_shows_path: false,
@@ -1667,6 +1902,7 @@ impl Default for Settings {
             tab_terminal_button: true,
             preview_details: true,
             type_to_filter: false,
+            filter_arrow_navigation: false,
             type_to_search: false,
             double_click_up: true,
             row_selection_box: true,
@@ -1677,6 +1913,7 @@ impl Default for Settings {
             preview_folder_size_on_request: false,
             folder_sizes_on_network: true,
             folder_sizes_everything: false,
+            duplicates_min_mb: 1,
             folder_size_on_disk: false,
             fast_file_ops: true,
             copy_disk_kinds: Default::default(),
@@ -1690,7 +1927,13 @@ impl Default for Settings {
             thumb_disk_cache: true,
             thumb_disk_mb: None,
             show_libraries: false,
+            sidebar_user_folders: false,
             hd_pinned_top: false,
+            hd_own_window: false,
+            sidebar_bin_in_list: false,
+            sidebar_recycle_place: SidebarRecyclePlace::Bottom,
+            recycle_pin_position: None,
+            addons_auto_update: false,
             sidebar_drive_space: false,
             sidebar_drive_bars: true,
             sidebar_drive_free: false,
@@ -1703,6 +1946,7 @@ impl Default for Settings {
             quick_compress: QuickCompress::Zip,
             quick_extract: QuickExtract::Named,
             plain_drag: PlainDrag::Auto,
+            spring_folders: false,
             own_thumbnails: true,
             archives_open_in: ArchiveOpen::Here,
             open_after_extract: false,
@@ -1715,31 +1959,39 @@ impl Default for Settings {
             ide_button: IdePref::GitRepos,
             ide_path: String::new(),
             terminal_path: String::new(),
+            terminal_profile: String::new(),
             text_editor_path: String::new(),
             git_path: String::new(),
             git_integration: true,
             show_flatten: false,
             space_quicklook: false,
+            look_pictures_open: false,
             directlook_enabled: true,
             quick_search: true,
             quick_search_keys: "alt-space".into(),
             web_search: WebSearch::Google,
             quick_search_bookmarks: true,
+            quick_search_file_limit: crate::quick_search::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_recent: true,
             palette_folder_history: true,
             dock_enabled: false,
             dock_reserve: true,
+            dock_maximized_backdrop: DockMaximizedBackdrop::Off,
+            dock_backdrop_always: false,
             dock_position: DockPosition::Bottom,
             dock_weather_city: String::new(),
             dock_weather_location: false,
             dock_own_start: true,
             dock_own_control_centre: true,
+            dock_volume_preview_sound: false,
             dock_cc_hidden: Vec::new(),
             dock_own_calendar: true,
             dock_own_notifications: true,
             dock_status_order: Vec::new(),
             dock_status_hidden: Vec::new(),
             dock_side_tall: false,
+            dock_side_same: true,
+            dock_side_size: 100,
             dock_autohide: false,
             dock_autohide_windows: false,
             dock_autohide_delay: 9,
@@ -1750,12 +2002,16 @@ impl Default for Settings {
             dock_adaptive_tone: true,
             dock_performance: false,
             dock_show_desktop: false,
+            dock_hypertask: false,
             dock_clock_seconds: false,
             dock_battery_level: false,
             dock_labels: false,
             dock_pins_left: false,
             dock_hide_places: false,
+            dock_hide_recycle_bin: false,
+            dock_hide_downloads: false,
             dock_running_divider: false,
+            dock_switcher_hover_selects: false,
             dock_app_badges: false,
             dock_lively: false,
             dock_lock_icons: false,
@@ -1769,8 +2025,11 @@ impl Default for Settings {
             dock_scroll_volume: true,
             dock_magnify: DockMagnify::Full,
             dock_hover_previews: true,
+            dock_preview_middle_close: false,
             dock_app_menu: true,
+            dock_gap_menu: false,
             dock_thin_when_maximized: true,
+            dock_compact_when_thin: false,
             dock_start_recommended: true,
             // on: the Start panel grows out of the island; the switch on the Dock page turns it off
             dock_start_grow: true,
@@ -1783,6 +2042,8 @@ impl Default for Settings {
             shell_own_switcher: true,
             shell_tray_host: true,
             shell_hide_taskbar: true,
+            shell_taskbar_fully_hidden: false,
+            dock_minimize_flight: false,
             snip_autosave: false,
             dock_one_switch: false,
             parts_unnamed_in_old_file: Vec::new(),
@@ -1793,6 +2054,7 @@ impl Default for Settings {
             desktop_icon_control_panel: Default::default(),
             desktop_show_icons: Default::default(),
             desktop_corner_radius: 0,
+            desktop_live_wallpaper: false,
             desktop_copy_windows: false,
             ferry_enabled: false,
             ferry_visibility: FerryVisibility::Trusted,
@@ -1825,12 +2087,25 @@ static WINDOWS_PLACEHOLDER_ICONS: AtomicU8 = AtomicU8::new(0);
 static SOLID_CLEARTYPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static EXPLORER_METRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static COMPACT_MENUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DOCK_ON_RIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The Dock stands on the screen's right edge: its islands are top, middle and bottom (the texts that name them follow).
+pub fn dock_on_right() -> bool {
+    DOCK_ON_RIGHT.load(Ordering::Relaxed)
+}
 static COMMAND_BAR_HEIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 /// The chosen material is one a Windows without materials can still give the MAIN window (Acrylic, HyperGlass): see
 /// [`main_window_only`].
 static MAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static ANIM: AtomicU8 = AtomicU8::new(0);
+
+/// [`Settings::dock_hypertask`], read by the Dock's actions (where there is no `App`).
+static DOCK_HYPERTASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn dock_hypertask() -> bool {
+    DOCK_HYPERTASK.load(Ordering::Relaxed)
+}
 
 /// [`Settings::scrollbar_always`], for the scrollbars' mode (`folder_view::scrollbar_mode`).
 pub static SCROLLBAR_ALWAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1994,6 +2269,14 @@ fn compute_effective_dark() -> bool {
 }
 
 /// The OS appearance changed while the app was open. Only `System` follows it; a fixed choice stays.
+/// Whether the system's light / dark is other than the last one a window reported (the first report counts as a change). Every
+/// window hears the switch, and a window also hears it when it is made: without this a new window cleared every icon cache, the
+/// shared generic icons included, so its first frame drew placeholder icons (the speed test of 2026-12-08).
+pub fn system_dark_changed(dark: bool) -> bool {
+    static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    LAST.swap(if dark { 2 } else { 1 }, Ordering::Relaxed) != if dark { 2 } else { 1 }
+}
+
 pub fn system_appearance_changed(dark: bool) {
     if theme_override() == ThemePref::System {
         set_effective_dark(dark);
@@ -2034,6 +2317,24 @@ const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    pub(crate) fn quick_search_file_limit(&self) -> usize {
+        self.quick_search_file_limit.clamp(1, crate::quick_search::MAX_FILE_RESULT_LIMIT)
+    }
+
+    /// Whether a sidebar section is folded shut (`sidebar_folded`).
+    pub(crate) fn sidebar_section_folded(&self, key: &str) -> bool {
+        self.sidebar_folded.iter().any(|k| k == key)
+    }
+
+    /// Folds a sidebar section shut, or opens a folded one again (a click on its heading).
+    pub(crate) fn toggle_sidebar_section(&mut self, key: &str) {
+        if self.sidebar_section_folded(key) {
+            self.sidebar_folded.retain(|k| k != key);
+        } else {
+            self.sidebar_folded.push(key.to_string());
+        }
+    }
+
     /// Keep a user's existing single sidebar width when first enabling the separate Explorer width.
     pub(crate) fn sidebar_width_for_explorer_look(&self) -> f32 {
         self.explorer_sidebar_width.unwrap_or_else(|| {
@@ -2129,6 +2430,21 @@ impl Settings {
             self.startup = StartupPref::NewTab;
             self.restore_session = true;
         }
+        // older files: "dock_hide_places = true" hid both the Recycle Bin and Downloads together
+        if self.dock_hide_places {
+            if !self.dock_hide_recycle_bin && !self.dock_hide_downloads {
+                self.dock_hide_recycle_bin = true;
+                self.dock_hide_downloads = true;
+            }
+            self.dock_hide_places = false;
+        }
+        // older files: "sidebar_bin_in_list = true" moves into the single placement choice (PR 847)
+        if self.sidebar_bin_in_list {
+            if self.sidebar_recycle_place == SidebarRecyclePlace::Bottom {
+                self.sidebar_recycle_place = SidebarRecyclePlace::List;
+            }
+            self.sidebar_bin_in_list = false;
+        }
         // "details" was the default before 0.3.3, so it says nothing about a choice: move it
         // once to "adaptive" (plain folders still open as details). Grid and columns stay.
         if !self.adaptive_offered {
@@ -2211,6 +2527,22 @@ impl Settings {
         self.windows_preview_icons.unwrap_or(self.windows_placeholder_icons)
     }
 
+    /// Toggles `dock_backdrop_always`; turning it on while `dock_maximized_backdrop` is `Off` automatically selects `MergeBar`
+    /// in the same write so the full-width bar activates immediately (issue 984).
+    pub fn set_dock_backdrop_always(&mut self, on: bool) {
+        self.dock_backdrop_always = on;
+        if on && !self.dock_maximized_backdrop.is_on() {
+            self.dock_maximized_backdrop = DockMaximizedBackdrop::MergeBar;
+        }
+    }
+
+    /// Sets `dock_maximized_backdrop`, refusing `Off` while `dock_backdrop_always` is on.
+    pub fn set_dock_maximized_backdrop(&mut self, mode: DockMaximizedBackdrop) {
+        if mode.allowed_when_always(self.dock_backdrop_always) {
+            self.dock_maximized_backdrop = mode;
+        }
+    }
+
     /// For "Import settings".
     pub fn parse_lenient_pub(text: &str) -> Result<Settings, toml::de::Error> {
         Self::parse_lenient(text)
@@ -2222,9 +2554,10 @@ impl Settings {
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());
-        crate::quick_search::set_include_hidden(self.show_hidden);
+        crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());
-        rf_win::shell::set_terminal(&self.terminal_path);
+        rf_win::openrules::set_open_alone(self.open_packaged_alone);
+        rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile);
         rf_win::git_program::set(&self.git_path);
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
         // (a text that is no colour is no colour: Windows' accent)
@@ -2255,11 +2588,13 @@ impl Settings {
         EXPLORER_METRICS.store(self.windows_file_explorer_theme && self.explorer_metrics, Ordering::Relaxed);
         COMPACT_MENUS.store(self.windows_file_explorer_theme && self.compact_menus, Ordering::Relaxed);
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
+        DOCK_ON_RIGHT.store(self.dock_position == DockPosition::Right, Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
         // (the Dock's performance mode: no motion in the Dock's process, whatever the app's own setting)
         let dock_still = self.dock_performance && crate::background::DOCK_PROCESS.load(Ordering::Relaxed);
         ANIM.store(if dock_still { AnimPref::Off as u8 } else { self.animations as u8 }, Ordering::Relaxed);
         SCROLLBAR_ALWAYS.store(self.scrollbar_always, Ordering::Relaxed);
+        DOCK_HYPERTASK.store(self.dock_hypertask, Ordering::Relaxed);
         // HyperGlass: the engine redraws every glass window once when the look changes, and does nothing for the same look again
         HG_SURFACE.store(self.hg_surface.min(100), Ordering::Relaxed);
         rf_win::glass::set_look(self.hyperglass_look());
@@ -2358,6 +2693,10 @@ pub fn apply_component_theme(cx: &mut App) {
         let dark = t.mode.is_dark();
         let p = if dark { crate::theme::Palette::dark() } else { crate::theme::Palette::light() };
         t.selection = p.accent.opacity(if dark { 0.45 } else { 0.32 });
+        // Match Windows 11's close button (#C42B1C hover, white X): gpui-component's dark default is pastel red-400 / red-600.
+        t.danger = gpui_kit::rgb(0xC42B1C).into();
+        t.danger_active = gpui_kit::rgb(0xB3271A).into();
+        t.danger_foreground = gpui_kit::white();
     });
     // the chosen font, else Windows 11's own typeface (optical sizes) when present
     let explorer_font = {
@@ -2469,6 +2808,33 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn hypersearch_file_result_limit_defaults_and_survives_save_and_load() {
+        let mut settings = super::Settings::parse_lenient("quick_search = true\n").unwrap();
+        assert_eq!(settings.quick_search_file_limit(), 7);
+
+        settings.quick_search_file_limit = 30;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let mut restored = super::Settings::parse_migrated(&text).unwrap();
+        assert_eq!(restored.quick_search_file_limit(), 30);
+
+        restored.quick_search_file_limit = 0;
+        assert_eq!(restored.quick_search_file_limit(), 1);
+        restored.quick_search_file_limit = usize::MAX;
+        assert_eq!(restored.quick_search_file_limit(), 60);
+    }
+
+    /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
+    #[test]
+    fn an_ftp_pin_survives_a_save_and_a_load() {
+        let mut s = super::Settings::default();
+        let url = std::path::PathBuf::from("ftp://user:pw@host/enpub/sub");
+        s.pinned = Some(vec![url.clone()]);
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back = super::Settings::parse_migrated(&text).unwrap();
+        assert_eq!(back.pinned, Some(vec![url]), "{text}");
+    }
+
+    #[test]
     fn the_dock_stays_on_the_graphics_card_unless_the_user_chose_the_software_renderer() {
         use super::{RendererPref as P, renderer_mode};
         use gpui_windows::hybrid::RendererMode as M;
@@ -2497,7 +2863,78 @@ mod tests {
         assert_eq!(s.default_view, super::DefaultView::Grid);
     }
 
-    use super::{Settings, ThemePref};
+    use super::{Settings, SidebarRecyclePlace, ThemePref};
+
+    #[test]
+    fn dock_hide_places_migrates_and_independent_switches_roundtrip() {
+        let def = Settings::parse_migrated("").unwrap();
+        assert!(!def.dock_hide_places && !def.dock_hide_recycle_bin && !def.dock_hide_downloads);
+        let text = toml::to_string(&def).unwrap();
+        assert!(!text.contains("dock_hide_places"));
+
+        // Older settings with the former combined switch hide both places and drop the legacy key.
+        let migrated = Settings::parse_migrated("dock_hide_places = true\n").unwrap();
+        assert!(migrated.dock_hide_recycle_bin && migrated.dock_hide_downloads);
+        assert!(!migrated.dock_hide_places);
+        assert!(!toml::to_string(&migrated).unwrap().contains("dock_hide_places"));
+
+        // Explicit new switch wins over a stale legacy boolean left in the file.
+        let explicit = Settings::parse_migrated("dock_hide_places = true\ndock_hide_recycle_bin = true\ndock_hide_downloads = false\n").unwrap();
+        assert!(explicit.dock_hide_recycle_bin && !explicit.dock_hide_downloads && !explicit.dock_hide_places);
+
+        // Each switch can hide its place independently.
+        let only_bin = Settings::parse_migrated("dock_hide_recycle_bin = true\n").unwrap();
+        assert!(only_bin.dock_hide_recycle_bin && !only_bin.dock_hide_downloads);
+        let only_dl = Settings::parse_migrated("dock_hide_downloads = true\n").unwrap();
+        assert!(!only_dl.dock_hide_recycle_bin && only_dl.dock_hide_downloads);
+    }
+
+    #[test]
+    fn recycle_bin_placement_defaults_migrates_and_roundtrips() {
+        let old: Settings = Settings::parse_migrated("sidebar_hidden = [\"recycle\"]\n").unwrap();
+        assert_eq!(old.sidebar_recycle_place, SidebarRecyclePlace::Bottom);
+        assert!(!old.sidebar_bin_in_list);
+        assert_eq!(old.recycle_pin_position, None);
+        let text = toml::to_string(&old).unwrap();
+        assert!(!text.contains("sidebar_recycle_place"));
+        assert!(!text.contains("sidebar_bin_in_list"));
+
+        // Older settings with the former boolean migrate cleanly into List.
+        let migrated = Settings::parse_migrated("sidebar_bin_in_list = true\n").unwrap();
+        assert_eq!(migrated.sidebar_recycle_place, SidebarRecyclePlace::List);
+        assert!(!migrated.sidebar_bin_in_list);
+
+        // An explicit placement wins over a stale boolean left in the file.
+        let explicit = Settings::parse_migrated("sidebar_bin_in_list = true\nsidebar_recycle_place = \"pinned\"\n").unwrap();
+        assert_eq!(explicit.sidebar_recycle_place, SidebarRecyclePlace::Pinned);
+        assert!(!explicit.sidebar_bin_in_list);
+
+        // Pinned placement and custom order survive round-trip.
+        let chosen = Settings {
+            sidebar_recycle_place: SidebarRecyclePlace::Pinned,
+            recycle_pin_position: Some(2),
+            ..old
+        };
+        let back = Settings::parse_migrated(&toml::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.sidebar_recycle_place, SidebarRecyclePlace::Pinned);
+        assert_eq!(back.recycle_pin_position, Some(2));
+        assert_eq!(back.sidebar_hidden, vec!["recycle"]);
+    }
+
+    #[test]
+    fn extra_compact_sidebar_preserves_existing_density_choices() {
+        for old_compact in [false, true] {
+            let old: Settings = toml::from_str(&format!("sidebar_compact = {old_compact}")).unwrap();
+            assert_eq!(old.sidebar_compact, old_compact);
+            assert!(!old.sidebar_extra_compact);
+            let text = toml::to_string(&old).unwrap();
+            assert!(!text.contains("sidebar_extra_compact"));
+            let chosen = Settings { sidebar_extra_compact: true, ..old };
+            let back: Settings = toml::from_str(&toml::to_string(&chosen).unwrap()).unwrap();
+            assert!(back.sidebar_extra_compact);
+            assert_eq!(back.sidebar_compact, old_compact);
+        }
+    }
 
     #[test]
     fn roundtrip_and_defaults() {
@@ -2564,6 +3001,26 @@ mod tests {
 show_hidden = true").unwrap();
         assert_eq!(odd.preview_position, PreviewPos::Right);
         assert!(odd.show_hidden);
+    }
+
+    /// A click on a sidebar section's heading folds it, a second click opens it; the other sections stay as they were, and the
+    /// state survives the settings file. A file from before folding has every section open and gains no key until one is folded.
+    #[test]
+    fn a_sidebar_section_folds_and_opens_again_and_is_kept() {
+        let mut s = Settings::default();
+        assert!(!s.sidebar_section_folded("drives"), "every section starts open");
+        assert!(!toml::to_string_pretty(&s).unwrap().contains("sidebar_folded"), "default settings must not gain keys");
+        s.toggle_sidebar_section("drives");
+        s.toggle_sidebar_section("tags");
+        assert!(s.sidebar_section_folded("drives") && s.sidebar_section_folded("tags"));
+        assert!(!s.sidebar_section_folded("pinned"), "folding one section leaves the others open");
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.sidebar_section_folded("drives") && back.sidebar_section_folded("tags"), "kept across a restart");
+        s.toggle_sidebar_section("drives");
+        assert!(!s.sidebar_section_folded("drives"), "a second click opens it again");
+        assert_eq!(s.sidebar_folded, ["tags"], "opened, it leaves nothing behind");
+        let old: Settings = toml::from_str("sidebar_hidden = [\"network\"]").unwrap();
+        assert!(old.sidebar_folded.is_empty());
     }
 
     #[test]
@@ -2661,6 +3118,19 @@ mod lenient_tests {
         assert!(back.windows_file_explorer_theme);
         assert_eq!(back.explorer_sidebar_width, Some(410.));
         assert_eq!(back.sidebar_width_for_explorer_look(), 410.);
+    }
+
+    #[test]
+    fn user_folders_section_defaults_off_and_round_trips() {
+        assert!(!Settings::default().sidebar_user_folders);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().sidebar_user_folders, "older settings files omit the new option");
+        let on = Settings { sidebar_user_folders: true, ..Default::default() };
+        let text = toml::to_string_pretty(&on).unwrap();
+        assert!(text.contains("sidebar_user_folders = true"));
+        let back = Settings::parse_lenient(&text).unwrap();
+        assert!(back.sidebar_user_folders);
+        // the section is a switch of its own: the pins are not touched
+        assert_eq!(back.pinned, Settings::default().pinned);
     }
 
     #[test]
@@ -2808,6 +3278,24 @@ theme = \"dark\"
         assert!(split_text.contains("windows_preview_icons = false"), "{split_text}");
         let split_back = Settings::parse_lenient(&split_text).unwrap();
         assert_eq!((split_back.windows_placeholder_icons, split_back.windows_preview_icons), (P::Folders, Some(P::Off)));
+    }
+
+    #[test]
+    fn statusbar_media_duration_defaults_off_and_round_trips() {
+        assert!(!Settings::default().statusbar_media_duration);
+
+        let empty: Settings = toml::from_str("").unwrap();
+        assert!(!empty.statusbar_media_duration);
+
+        let legacy = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
+        assert!(!legacy.statusbar_media_duration);
+
+        let on = Settings { statusbar_media_duration: true, ..Default::default() };
+        let text = toml::to_string_pretty(&on).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert!(back.statusbar_media_duration);
+        let lenient_back = Settings::parse_lenient(&text).unwrap();
+        assert!(lenient_back.statusbar_media_duration);
     }
 }
 
@@ -2983,6 +3471,68 @@ dock_own_notifications = 3
         assert_eq!(back.dock_weather_city, "Erzincan");
         assert_eq!(back.dock_position, DockPosition::Right);
         assert_eq!(back.dock_position.edge(), rf_win::dock::layout::DockEdge::Right);
+        assert_eq!(Settings::default().dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
+        assert!(!Settings::default().dock_backdrop_always);
+        assert!(!super::DockMaximizedBackdrop::Off.is_on());
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(false));
+        assert!(!super::DockMaximizedBackdrop::Off.needs_maximized_watch(true));
+        for mode in [
+            super::DockMaximizedBackdrop::MergeBar,
+            super::DockMaximizedBackdrop::Blur,
+            super::DockMaximizedBackdrop::Solid,
+        ] {
+            assert!(mode.is_on());
+            assert!(mode.needs_maximized_watch(false));
+            assert!(!mode.needs_maximized_watch(true));
+            for always in [false, true] {
+                let m = Settings { dock_maximized_backdrop: mode, dock_backdrop_always: always, ..Default::default() };
+                let back_m = Settings::parse_lenient(&toml::to_string_pretty(&m).unwrap()).unwrap();
+                assert_eq!(back_m.dock_maximized_backdrop, mode);
+                assert_eq!(back_m.dock_backdrop_always, always);
+            }
+        }
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_backdrop_always);
+        assert!(!Settings::parse_lenient("dock_backdrop_always = \"yes\"\n").unwrap().dock_backdrop_always);
+        let removed = Settings::parse_lenient("dock_maximized_backdrop = \"always_bar\"\nshow_hidden = true\n").unwrap();
+        assert_eq!(removed.dock_maximized_backdrop, super::DockMaximizedBackdrop::Off);
+        assert!(removed.show_hidden);
+    }
+
+    #[test]
+    fn dock_backdrop_always_activates_merge_bar_and_blocks_off() {
+        use super::DockMaximizedBackdrop::{Blur, MergeBar, Off, Solid};
+
+        assert!(Off.allowed_when_always(false));
+        assert!(!Off.allowed_when_always(true));
+        for mode in [MergeBar, Blur, Solid] {
+            assert!(mode.allowed_when_always(false));
+            assert!(mode.allowed_when_always(true));
+        }
+
+        let mut s = Settings::default();
+        assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (Off, false));
+        s.set_dock_backdrop_always(true);
+        assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (MergeBar, true));
+
+        for mode in [Blur, Solid] {
+            let mut s = Settings { dock_maximized_backdrop: mode, dock_backdrop_always: false, ..Default::default() };
+            s.set_dock_backdrop_always(true);
+            assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (mode, true));
+            s.set_dock_backdrop_always(false);
+            assert_eq!((s.dock_maximized_backdrop, s.dock_backdrop_always), (mode, false));
+        }
+
+        let mut s = Settings { dock_maximized_backdrop: MergeBar, dock_backdrop_always: true, ..Default::default() };
+        s.set_dock_maximized_backdrop(Off);
+        assert_eq!(s.dock_maximized_backdrop, MergeBar);
+        for mode in [Blur, Solid, MergeBar] {
+            s.set_dock_maximized_backdrop(mode);
+            assert_eq!(s.dock_maximized_backdrop, mode);
+        }
+        s.set_dock_backdrop_always(false);
+        assert_eq!(s.dock_maximized_backdrop, MergeBar);
+        s.set_dock_maximized_backdrop(Off);
+        assert_eq!(s.dock_maximized_backdrop, Off);
     }
 
     #[test]
@@ -3028,6 +3578,17 @@ dock_own_notifications = 3
     }
 
     #[test]
+    fn backspace_defaults_to_history_and_parent_mode_round_trips() {
+        assert!(!Settings::default().backspace_to_parent);
+        let older = Settings::parse_lenient("theme = \"dark\"\n").unwrap();
+        assert!(!older.backspace_to_parent);
+
+        let custom = Settings { backspace_to_parent: true, ..Default::default() };
+        let text = toml::to_string_pretty(&custom).unwrap();
+        assert!(Settings::parse_lenient(&text).unwrap().backspace_to_parent);
+    }
+
+    #[test]
     fn ctrl_number_tab_settings_default_on_and_round_trip() {
         let d = Settings::default();
         assert!(d.ctrl_number_tabs);
@@ -3048,5 +3609,14 @@ dock_own_notifications = 3
     fn glass_availability_only_depends_on_the_no_backdrop_override() {
         assert!(super::glass_available_for(false));
         assert!(!super::glass_available_for(true));
+    }
+
+    #[test]
+    fn hide_shortcut_extensions_defaults_off_and_round_trips() {
+        assert!(!Settings::default().hide_shortcut_extensions);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().hide_shortcut_extensions);
+        let custom = Settings { hide_shortcut_extensions: true, ..Default::default() };
+        let text = toml::to_string_pretty(&custom).unwrap();
+        assert!(Settings::parse_lenient(&text).unwrap().hide_shortcut_extensions);
     }
 }

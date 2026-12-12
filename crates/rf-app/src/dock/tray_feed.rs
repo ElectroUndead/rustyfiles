@@ -66,6 +66,7 @@ pub trait HostPort: Send + Sync + 'static {
     fn click(&self, req: &ClickRequest, expect: OwnerRef) -> ClickOutcome;
     /// The rectangles (screen coordinates) the interface has drawn the icons at, for `Shell_NotifyIconGetRect`.
     fn set_icon_rects(&self, rects: &[(IconId, wire::Rect)]);
+    fn set_fallback_rect(&self, rect: Option<wire::Rect>);
 }
 
 impl HostPort for TrayView {
@@ -80,6 +81,9 @@ impl HostPort for TrayView {
     }
     fn set_icon_rects(&self, rects: &[(IconId, wire::Rect)]) {
         TrayView::set_icon_rects(self, rects)
+    }
+    fn set_fallback_rect(&self, rect: Option<wire::Rect>) {
+        TrayView::set_fallback_rect(self, rect)
     }
 }
 
@@ -187,6 +191,11 @@ struct PathEntry {
 /// `rf_win::trayhost::own_icons`): the dock already shows it. If the right island ever hides one of its buttons or gets a battery,
 /// this is the one place to change (a test reads `right.rs` and fails when the two disagree).
 pub const OWN_BUTTONS: OwnButtons = OwnButtons { volume: true, network: true, power: true };
+
+/// Whether the right island draws its Windows Security button now: the user can hide it (Settings > Dock > "Durum simgeleri"), and
+/// then Windows Security's own tray icon is the only one and stays. Set by `right.rs` each time it works out its buttons; on (the
+/// default order shows the button) until then.
+pub static SECURITY_BUTTON_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The Windows directory (`C:\Windows`), where the programs of Windows itself live.
 fn windows_dir() -> String {
@@ -296,6 +305,18 @@ impl Converter {
     /// Whether the dock already shows this icon as a button of its own (a Windows indicator whose button is there): see
     /// `rf_win::trayhost::own_icons`. Only the three indicator GUIDs ever cost a process lookup.
     fn duplicates_own_button(&mut self, ic: &rf_win::trayhost::TrayIcon) -> bool {
+        // Windows Security's icon is told by its program (no GUID of the indicator family): only that program's icons are looked up
+        if ic.owner_exe.trim().eq_ignore_ascii_case(own_icons::SECURITY_PROGRAM) {
+            if !SECURITY_BUTTON_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
+            let path = self.owner_path(ic);
+            let owner = match path.as_deref() {
+                Some(p) => Owner::Path(p),
+                None => Owner::Name(&ic.owner_exe),
+            };
+            return own_icons::is_security_program(owner, &self.windows_dir);
+        }
         let WireKey::Guid(guid) = ic.key else { return false };
         if !own_icons::needs_owner_check(Some(&guid)) {
             return false;
@@ -573,6 +594,13 @@ impl Feed {
             .collect();
         port.set_icon_rects(&list);
     }
+
+    pub fn report_fallback_rect(&self, rect: Option<Rect>) {
+        let port = self.lock().port.clone();
+        if let Some(port) = port {
+            port.set_fallback_rect(rect.map(wire_rect));
+        }
+    }
 }
 
 impl Default for Feed {
@@ -658,6 +686,10 @@ pub(super) fn deliver_click(key: IconKey, click: TrayClick) -> bool {
 
 pub(super) fn report_icon_rects(rects: &[(IconKey, Rect)]) {
     global().report_icon_rects(rects);
+}
+
+pub(super) fn report_fallback_rect(rect: Option<Rect>) {
+    global().report_fallback_rect(rect);
 }
 
 #[cfg(test)]

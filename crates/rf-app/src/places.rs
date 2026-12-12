@@ -67,6 +67,17 @@ mod pin_label_tests {
         let roots = [("D:".to_string(), Path::new(r"D:\")), ("D:".to_string(), Path::new(r"D:\"))];
         assert_eq!(super::pin_labels(&roots), ["D:", "D:"]);
     }
+
+    /// The sidebar's user folders section lists them in the alphabetical order of their names, as "This PC" did (accents aside).
+    #[test]
+    fn user_folders_are_in_the_order_of_their_names() {
+        let mut fr = ["Bureau", "Téléchargements", "Documents", "Images", "Musique", "Vidéos"];
+        fr.sort_by(|a, b| rf_win::dock::startlist::compare(a, b, false));
+        assert_eq!(fr, ["Bureau", "Documents", "Images", "Musique", "Téléchargements", "Vidéos"]);
+        let mut tr = ["Masaüstü", "İndirilenler", "Belgeler", "Resimler", "Müzik", "Videolar"];
+        tr.sort_by(|a, b| rf_win::dock::startlist::compare(a, b, true));
+        assert_eq!(tr, ["Belgeler", "İndirilenler", "Masaüstü", "Müzik", "Resimler", "Videolar"]);
+    }
 }
 
 pub fn drive_name(d: &Drive) -> String {
@@ -402,6 +413,10 @@ pub struct Places {
     pub drives: Vec<Drive>,
     pub cloud: Vec<Pinned>,
     pub pinned: Vec<Pinned>,
+    /// The user's folders (Desktop, Downloads...) as Windows has them now, for the sidebar's own section of them
+    /// (`sidebar_user_folders`); read with the pins whether that section is shown or not, as they cost one shell call each. Each with
+    /// its known folder, whose "This PC" item gives the section its pictures in the Windows look.
+    pub user_folders: Vec<(KnownFolder, Pinned)>,
     pub recent: Vec<Recent>,
     /// Windows writes no recent items (switched off in its settings or by a policy): Home says so instead of an empty list.
     pub recent_off: bool,
@@ -428,19 +443,26 @@ pub struct Places {
 
 impl Places {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        // A window of an app already running starts with the lists its last reading found, and reads them again behind: the sidebar
+        // of a new window filled in a frame after the list, and that window was still changing ~25 ms after its rows were there
+        // (the speed test of 2026-12-08). The first window of a start has none and reads as before.
+        let last = LAST_READ.lock().ok().and_then(|g| g.clone());
+        let seeded = last.is_some();
+        let (pinned, user_folders, drives, libraries, network, cloud) = last.unwrap_or_default();
         let mut this =
             Self {
-                drives: Vec::new(),
-                cloud: Vec::new(),
-                pinned: Vec::new(),
+                drives,
+                cloud,
+                pinned,
+                user_folders,
                 recent: Vec::new(),
                 recent_off: false,
-                libraries: Vec::new(),
-                network: Vec::new(),
+                libraries,
+                network,
                 devices: Vec::new(),
                 recycle_full: None,
                 recycle_icon_hovered: false,
-                loaded: false,
+                loaded: seeded,
                 extras_loaded: false,
                 _task: None,
                 _recycle_task: None,
@@ -518,6 +540,23 @@ impl Places {
         this
     }
 
+    /// Updates the cached Recycle Bin fullness and notifies sidebar observers only when it changed.
+    pub fn set_recycle_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        if apply_recycle_full(&mut self.recycle_full, full) {
+            cx.notify();
+        }
+    }
+
+    /// Asks the shell once whether the Recycle Bin holds any items and updates [`Self::recycle_full`].
+    pub fn refresh_recycle_icon(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok((item_count, _)) = cx.background_spawn(async { rf_win::recycle::info() }).await {
+                let _ = this.update(cx, |places, cx| places.set_recycle_full(item_count > 0, cx));
+            }
+        })
+        .detach();
+    }
+
     pub fn set_recycle_icon_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.recycle_icon_hovered == hovered {
             return;
@@ -536,11 +575,7 @@ impl Places {
                         error_logged = false;
                         if this
                             .update(cx, |places, cx| {
-                                let full = item_count > 0;
-                                if places.recycle_full != Some(full) {
-                                    places.recycle_full = Some(full);
-                                    cx.notify();
-                                }
+                                places.set_recycle_full(item_count > 0, cx);
                             })
                             .is_err()
                         {
@@ -611,6 +646,9 @@ impl Places {
         self.extras_loaded = false;
         let work = cx.background_spawn(async move {
             let known = rf_win::known_folders();
+            // (SHGetKnownFolderPath: a folder moved to another drive or into a sync folder is found where it is now)
+            let user_folders: Vec<(KnownFolder, Pinned)> =
+                known.iter().map(|(k, path)| (*k, Pinned { title: k.title().to_string(), path: path.clone(), icon: known_icon(*k) })).collect();
             let pinned = match user_pins {
                 None => known
                     .into_iter()
@@ -621,7 +659,7 @@ impl Places {
                     .map(|path| match known.iter().find(|(_, p)| *p == path) {
                         Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k) },
                         None => Pinned {
-                            title: rf_core::history::display_name(&path),
+                            title: rf_core::history::pin_name(&path),
                             path,
                             icon: L::Folder,
                         },
@@ -632,7 +670,7 @@ impl Places {
             let drives = rf_win::drives::visible_drives();
             let libraries = rf_win::libraries::list();
             let network = rf_win::network::network_shortcuts();
-            (pinned, drives, libraries, network)
+            (pinned, user_folders, drives, libraries, network)
         });
         let began = std::time::Instant::now();
         let extras = cx.background_spawn(async move {
@@ -643,10 +681,10 @@ impl Places {
             (recent, rf_win::dock::startrecent::recent_tracking_on(), load_cloud_and_wsl())
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let (pinned, drives, libraries, network) = work.await;
+            let (pinned, user_folders, drives, libraries, network) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
             // thread and not in the piece the sidebar waits for
-            let pin_paths: Vec<PathBuf> = pinned.iter().flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
+            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
             let pin_names = cx.background_spawn(async move { rf_win::localized::warm(pin_paths) });
             let _ = this.update(cx, |p, cx| {
                 // A drive that is gone from the system (unplugged, ejected elsewhere) takes the panes on it Home, as our own eject does
@@ -663,10 +701,12 @@ impl Places {
                     crate::workspace::release_drive(letter, cx);
                 }
                 p.pinned = pinned;
+                p.user_folders = user_folders;
                 p.drives = drives;
                 p.libraries = libraries;
                 p.network = network;
                 p.loaded = true;
+                p.remember_read();
                 cx.notify();
             });
             let (recent, tracking, cloud) = extras.await;
@@ -679,6 +719,7 @@ impl Places {
                 }
                 p.cloud = cloud;
                 p.extras_loaded = true;
+                p.remember_read();
                 cx.notify();
             });
             if pin_names.await > 0 {
@@ -686,6 +727,19 @@ impl Places {
                 let _ = this.update(cx, |_, cx| cx.notify());
             }
         }));
+    }
+}
+
+/// What the last reading of the places found (pins, user folders, drives, libraries, network shortcuts, cloud folders), for a
+/// window opened later to start with (see [`Places::new`]).
+type LastRead = (Vec<Pinned>, Vec<(KnownFolder, Pinned)>, Vec<Drive>, Vec<rf_win::libraries::Library>, Vec<(String, PathBuf)>, Vec<Pinned>);
+static LAST_READ: std::sync::Mutex<Option<LastRead>> = std::sync::Mutex::new(None);
+
+impl Places {
+    fn remember_read(&self) {
+        if let Ok(mut g) = LAST_READ.lock() {
+            *g = Some((self.pinned.clone(), self.user_folders.clone(), self.drives.clone(), self.libraries.clone(), self.network.clone(), self.cloud.clone()));
+        }
     }
 }
 
@@ -822,13 +876,26 @@ fn steady_devices(
     out
 }
 
+/// Maps cached Recycle Bin fullness to `shell_icon_state_ui`'s state slot (0 = shell live, 1 = empty, 2 = full).
+pub(crate) fn recycle_icon_state(recycle_full: Option<bool>) -> u8 {
+    recycle_full.map_or(0, |full| if full { 2 } else { 1 })
+}
+
+fn apply_recycle_full(current: &mut Option<bool>, full: bool) -> bool {
+    if *current == Some(full) {
+        return false;
+    }
+    *current = Some(full);
+    true
+}
+
 #[cfg(test)]
 mod steady_device_tests {
     use super::steady_devices;
     use rf_win::shellfolder::ShellChild;
 
     fn dev(name: &str) -> ShellChild {
-        ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None }
+        ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None }
     }
 
     #[test]
@@ -850,5 +917,16 @@ mod steady_device_tests {
         // the third look in a row without it: gone
         shown = steady_devices(&shown, vec![dev("phone")], &mut misses, 3);
         assert_eq!(shown.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["phone"]);
+    }
+
+    #[test]
+    fn recycle_icon_state_tracks_transitions_from_full_to_empty() {
+        let mut full = None;
+        assert_eq!(super::recycle_icon_state(full), 0);
+        assert!(super::apply_recycle_full(&mut full, true));
+        assert_eq!(super::recycle_icon_state(full), 2);
+        assert!(!super::apply_recycle_full(&mut full, true));
+        assert!(super::apply_recycle_full(&mut full, false));
+        assert_eq!(super::recycle_icon_state(full), 1);
     }
 }
