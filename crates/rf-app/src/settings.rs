@@ -1152,6 +1152,13 @@ pub struct Settings {
     /// the current font size is too large". It sets the windows' base size, which the texts are measured in.
     #[serde(skip_serializing_if = "is_hundred")]
     pub text_percent: u16,
+    /// The season's decorations (the New Year's: snow on the Dock's islands, ice on the search fields), drawn only while the season an
+    /// update turned on holds (`seasonal::SEASON`). On: outside a season it changes nothing, and a seasonal touch nobody turns on is a
+    /// touch nobody sees. Settings > General > Seasonal.
+    pub seasonal_decor: bool,
+    /// The first day of the season whose notice was shown (`seasonal::notice_once`, "2026-12-10"): each season says once that its
+    /// decorations are on and where they are turned off.
+    pub seasonal_notice: String,
     pub show_toolbar: bool,
     pub show_statusbar: bool,
     /// Show the combined duration of selected video/audio files in the status bar. Off by default.
@@ -1864,6 +1871,8 @@ impl Default for Settings {
             hg_freeze_behind: false,
             font: None,
             text_percent: 100,
+            seasonal_decor: true,
+            seasonal_notice: String::new(),
             show_toolbar: true,
             show_statusbar: true,
             statusbar_media_duration: false,
