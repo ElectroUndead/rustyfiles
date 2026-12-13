@@ -350,30 +350,33 @@ pub fn dock_pin_state(app: &rf_win::dock::DockApp, cx: &App) -> Option<bool> {
     Some(pinned)
 }
 
-/// The program a desktop item stands for, as far as pinning is concerned: a `.lnk` is its target (a shortcut to a document is
-/// no program), anything else is itself. A `.lnk`'s answer is remembered: a menu may ask again and again, and the shell's
-/// reading of a shortcut can wait on a dead share. COM: whichever thread calls it initializes its own.
-fn program_of(path: &std::path::Path) -> PathBuf {
-    static TARGETS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, PathBuf>>> = std::sync::Mutex::new(None);
+/// The `.lnk` targets remembered so far: reading a shortcut can wait on the shell (a dead share), so each link is
+/// resolved once, off the UI thread, and the answer is reused. The shell initializes COM on whichever thread resolves.
+static TARGETS: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, PathBuf>>> = std::sync::Mutex::new(None);
+
+/// The program a desktop item stands for, as far as pinning is concerned, when it is known without asking the shell:
+/// a `.lnk` is its remembered target, anything else is itself. `None`: a shortcut whose target has not been resolved yet —
+/// resolve it off the UI thread (`resolve_and_cache`) instead of waiting here.
+fn cached_program_of(path: &std::path::Path) -> Option<PathBuf> {
     let is_link = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
     if !is_link {
-        return path.to_path_buf();
+        return Some(path.to_path_buf());
     }
-    {
-        let cache = TARGETS.lock().ok();
-        if let Some(target) = cache.as_ref().and_then(|c| c.as_ref()).and_then(|m| m.get(path)) {
-            return target.clone();
-        }
-    }
-    let target = rf_win::shortcut::resolve(path).ok().filter(|i| !i.target.as_os_str().is_empty()).map(|i| i.target);
-    let mut slot = TARGETS.lock().ok();
-    if let (Some(slot), Some(target)) = (slot.as_mut(), target.clone()) {
-        slot.get_or_insert_with(Default::default).insert(path.to_path_buf(), target);
-    }
-    target.unwrap_or_else(|| path.to_path_buf())
+    TARGETS.lock().ok()?.as_ref()?.get(path).cloned()
 }
 
-/// Whether `by_name` holds for the program `program_of` finds: a program file by its own name, a shortcut's target by the target's.
+/// Reads a shortcut's target and remembers it (a shortcut to a document is no program: an empty target then reads as the
+/// link itself, which no installed app matches). Blocks on the shell: worker threads only, never the UI thread.
+fn resolve_and_cache(path: &std::path::Path) -> PathBuf {
+    let target = rf_win::shortcut::resolve(path).ok().filter(|i| !i.target.as_os_str().is_empty()).map(|i| i.target);
+    let target = target.unwrap_or_else(|| path.to_path_buf());
+    if let Ok(mut slot) = TARGETS.lock() {
+        slot.get_or_insert_with(Default::default).insert(path.to_path_buf(), target.clone());
+    }
+    target
+}
+
+/// Whether `by_name` holds for the program `cached_program_of` finds: a program file by its own name, a shortcut's target by the target's.
 fn by_name_for(path: &std::path::Path, program: &std::path::Path) -> bool {
     fn program_ext(p: &std::path::Path) -> bool {
         p.extension().is_some_and(|e| crate::shell::desktop::drop::is_program_name(&format!("x.{}", e.to_string_lossy())))
@@ -383,9 +386,9 @@ fn by_name_for(path: &std::path::Path, program: &std::path::Path) -> bool {
 }
 
 /// Whether the program behind a desktop item is pinned in this Start, for the desktop's menu. `None`: no row is offered (Windows'
-/// own Start is in use, the program is not in "All apps", or "All apps" has not been read yet: it is read now, for the next menu).
-/// Quick: the pin file and the list already read; only a `.lnk`'s target is resolved here, and that answer is cached so the menu
-/// does not wait on the shell again.
+/// own Start is in use, the program is not in "All apps", "All apps" has not been read yet, or the shortcut's target is not
+/// resolved yet: "All apps" is read and the target is resolved off the UI thread, for the next menu).
+/// Never waits on the shell: a shortcut counts only by its remembered target (`resolve_and_cache` runs on a worker).
 pub fn desktop_pin_state(path: &std::path::Path, cx: &App) -> Option<bool> {
     if !cx.global::<Settings>().dock_own_start {
         return None;
@@ -396,13 +399,21 @@ pub fn desktop_pin_state(path: &std::path::Path, cx: &App) -> Option<bool> {
         });
         return None;
     };
+    let program = match cached_program_of(path) {
+        Some(program) => program,
+        None => {
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                resolve_and_cache(&path);
+            });
+            return None;
+        }
+    };
     if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
         let s = view.read(cx);
-        let program = program_of(path);
         let i = startpins::app_for_path(&program, by_name_for(path, &program), &s.apps)?;
         return Some(s.pins.is_pinned(&s.apps[i].id));
     }
-    let program = program_of(path);
     let i = startpins::app_for_path(&program, by_name_for(path, &program), &apps)?;
     let pinned = match pins_path().map(|p| startpins::load_checked(&p)) {
         Some(Loaded::Found(f)) => f.is_pinned(&apps[i].id),
@@ -412,30 +423,32 @@ pub fn desktop_pin_state(path: &std::path::Path, cx: &App) -> Option<bool> {
 }
 
 /// Pins (or unpins) the program behind a desktop item in this Start. In the open view's list when it has read its pins, else in
-/// the file, which the view reads when it opens. The `.lnk` is resolved on the worker thread.
+/// the file, which the view reads when it opens. The UI thread's share is `cached_program_of`: it never waits on the shell, so a
+/// shortcut whose target is not remembered yet is resolved on the worker thread first, then pinned through the file.
 pub fn pin_desktop_item(path: PathBuf, pin: bool, cx: &mut App) {
-    let mut done = false;
-    if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
-        view.update(cx, |s, cx| {
-            let program = program_of(&path);
-            let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &s.apps) else { return };
-            let entry = s.apps[i].clone();
-            if !set_pin(&mut s.pins, &entry, pin) {
-                log::info!("start pins: pin={pin} for {} changed nothing in the open view", entry.id);
+    if let Some(program) = cached_program_of(&path) {
+        let mut done = false;
+        if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
+            view.update(cx, |s, cx| {
+                let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &s.apps) else { return };
+                let entry = s.apps[i].clone();
+                if !set_pin(&mut s.pins, &entry, pin) {
+                    log::info!("start pins: pin={pin} for {} changed nothing in the open view", entry.id);
+                    return;
+                }
+                s.rebuild_pin_cells();
+                save_pins(s.pins.clone());
+                done = true;
+                log::info!("start pins: pin={pin} for {} saved from the open view", entry.id);
+                cx.notify();
+            });
+            if done {
                 return;
             }
-            s.rebuild_pin_cells();
-            save_pins(s.pins.clone());
-            done = true;
-            log::info!("start pins: pin={pin} for {} saved from the open view", entry.id);
-            cx.notify();
-        });
-        if done {
-            return;
         }
     }
     std::thread::spawn(move || {
-        let program = program_of(&path);
+        let program = resolve_and_cache(&path);
         let apps = quick_search::apps();
         let Some(i) = startpins::app_for_path(&program, by_name_for(&path, &program), &apps) else {
             log::info!("start pins: pin={pin} for {} (program {}) is not in All apps", path.display(), program.display());

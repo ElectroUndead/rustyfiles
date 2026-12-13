@@ -100,8 +100,8 @@ impl DesktopView {
         let single = ids.len() == 1;
         let kinds = self.kinds_of(&ids);
         let bin_full = ids.iter().any(|i| self.item(i).is_some_and(|it| it.recycle_full == Some(true)));
-        // (Pin to Start on the desktop: one file only, and only when its program is an app we can pin; for a shortcut the program
-        // is its target, resolved in `desktop_pin_state`)
+        // (Pin to Start on the desktop: one file only, and only when its program is an app we can pin; a shortcut counts
+        // by its remembered target, resolved off the UI thread — the row appears once the target is known)
         let pin_start = match ids.as_slice() {
             [id] if !self.item(id).is_some_and(|it| it.is_virtual()) => self.path_of(id).and_then(|p| crate::dock::start::desktop_pin_state(&p, cx)),
             _ => None,
