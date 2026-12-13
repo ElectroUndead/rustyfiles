@@ -19197,5 +19197,17 @@
   "key": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
   "tr": "Tek çubukta üç ada, ekranın tüm genişliğinde tek bir çubukta birleşir: yalnızca bir pencere büyütülmüşken ya da her zaman. Çubuğun görünüşü \"Büyütülmüş pencerede dock arka planı\" seçiminden gelir. \"Pencereler dock'un altına girmesin\" açıkken çalışır; tam ekranda ve otomatik gizlenince yine gizlenir.",
   "en": "With one bar, the three islands join into one bar across the whole screen: only while a window is maximized, or always. How the bar looks comes from \"Dock backdrop when maximized\". It works while \"Keep windows from going under the dock\" is on, and still hides in full screen and when auto-hidden."
+ },
+ {
+  "id": "a2aeca93",
+  "key": "İkinci ekranlarda da tepsi, hava durumu ve kontroller",
+  "tr": "İkinci ekranlarda da tepsi, hava durumu ve kontroller",
+  "en": "Tray, weather and controls on secondary monitors too"
+ },
+ {
+  "id": "83962fc1",
+  "key": "\"Dock'u her ekranda göster\" açıkken ikinci ekranlardaki dock'larda da tepsi simgeleri, hava durumu, ağ ve ses gibi sistem düğmeleri ve çalışmayan sabit uygulamalar gösterilir. Kapalıyken (varsayılan) ikinci ekranlardaki dock'lar sessiz kalır: Başlat logosu ve arama, uygulamalar, saat ve zil.",
+  "tr": "\"Dock'u her ekranda göster\" açıkken ikinci ekranlardaki dock'larda da tepsi simgeleri, hava durumu, ağ ve ses gibi sistem düğmeleri ve çalışmayan sabit uygulamalar gösterilir. Kapalıyken (varsayılan) ikinci ekranlardaki dock'lar sessiz kalır: Başlat logosu ve arama, uygulamalar, saat ve zil.",
+  "en": "With \"Show the dock on every monitor\" on, the docks on the other monitors also show the tray icons, the weather, the system buttons like network and volume, and the idle pinned apps. Off (the default), the secondary docks stay quiet: the Start logo and search, the apps, the clock and the bell."
  }
 ]

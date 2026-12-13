@@ -393,9 +393,9 @@ impl MiddleIsland {
             let hidden = model::HiddenPlaces { recycle_bin: s.dock_hide_recycle_bin, downloads: s.dock_hide_downloads };
             items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider, s.dock_show_task_manager);
         }
-        // the pinned apps that are not running go to the left island when the setting says so, on every dock (issue 3072: the other
-        // docks kept them in the middle island, so the setting worked on the main monitor only)
-        let left = if cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
+        // the pinned apps that are not running go to the left island when the setting says so (the home dock's only, unless
+        // the secondary extras are on)
+        let left = if (self.mon.is_home() || super::host::secondary_extras_on(cx)) && cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
         model::drop_lone_separator(&mut items);
         self.set_left_pins(left, cx);
         let wanting = wanting_attention(&items);

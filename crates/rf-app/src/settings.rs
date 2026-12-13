@@ -1988,6 +1988,9 @@ pub struct Settings {
     pub dock_all_monitors: bool,
     /// With a dock on every monitor: whether every dock shows every running app, or an app only where its window is.
     pub dock_apps_where: DockAppsWhere,
+    /// With a dock on every monitor: the other monitors' docks also show the tray icons, the weather, the system buttons and the
+    /// idle pinned apps, like the main screen's dock (off: they stay quiet, the home dock's only).
+    pub dock_secondary_extras: bool,
 
     // ---- The dock's parts (shell/: `rustyfiles --shell`, the dock's process). ONE switch starts them all: `dock_enabled` (Settings ->
     // Dock). These five are the parts' own values, kept in the file under their old names as TROUBLESHOOTING OVERRIDES that the page
@@ -2523,6 +2526,7 @@ impl Default for Settings {
             dock_size: Default::default(),
             dock_all_monitors: true,
             dock_apps_where: DockAppsWhere::All,
+            dock_secondary_extras: false,
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
             shell_desktop_cover: true,
             shell_win_key: true,
