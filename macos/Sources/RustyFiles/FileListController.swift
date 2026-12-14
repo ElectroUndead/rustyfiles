@@ -2050,6 +2050,10 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             b.add(String(localized: "Show in folder"), "folder-search") { [weak self] in self?.onReveal?(u) }
             b.separator()
         }
+        if let u = urls.first, urls.count == 1, archive == nil, let orig = FinderAlias.original(u) {
+            b.add(String(localized: "Show Original"), "folder-search") { [weak self] in self?.onReveal?(orig) }
+            b.separator()
+        }
 
         b.quick([
             ("scissors", String(localized: "Cut (⌘X)"), true, { [weak self] in self?.cutItems() }),
