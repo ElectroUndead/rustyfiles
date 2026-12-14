@@ -1689,8 +1689,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         // several items: the bulk rename (bulk_rename.rs), as F2 does on Windows
         if selectedRows.count > 1, archive == nil { return bulkRename() }
         if archive != nil, !archiveEditable { return }
-        guard let folder, selectedRows.count == 1, let row = selectedRows.first,
-            let item = folder.item(row: UInt32(row))
+        guard folder != nil, selectedRows.count == 1, let row = selectedRows.first,
+            let item = rowItem(row)
         else { return }
         if viewMode == .details { table.scrollRowToVisible(row) }
         guard let field = nameField(row, make: true) else { return }
@@ -1733,8 +1733,9 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             field.stringValue = display.name(original: original)
             return
         }
+        let from = rowPath(row).map(URL.init(fileURLWithPath:)) ?? url.appendingPathComponent(original)
         // still being copied here: the copy would go on under the old name
-        if archive == nil, Transfer.stillArriving(url.appendingPathComponent(original)) {
+        if archive == nil, Transfer.stillArriving(from) {
             field.stringValue = display.name(original: original)
             let a = NSAlert()
             a.messageText = original
@@ -1747,7 +1748,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             editArchive { try $0.rename(from: from, toName: newName) }
             return
         }
-        let from = folder?.childPath(row: UInt32(row)).map(URL.init(fileURLWithPath:)) ?? url.appendingPathComponent(original)
         let oldExt = (original as NSString).pathExtension, newExt = (newName as NSString).pathExtension
         let isFile = !((try? from.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false)
         if isFile, AppSettings.warnExtensionChange, oldExt.lowercased() != newExt.lowercased() {
@@ -1853,8 +1853,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     var selectedPackageURL: URL? {
         guard archive == nil, selectedRows.count == 1, let row = selectedRows.first,
-              let folder, let item = folder.item(row: UInt32(row)), display.isPackage(item),
-              let path = folder.childPath(row: UInt32(row)) else { return nil }
+              let item = rowItem(row), display.isPackage(item),
+              let path = rowPath(row) else { return nil }
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
@@ -2121,7 +2121,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let b = MenuBuilder()
         guard let folder else { return b.done() }
         let urls = selectedURLs
-        let items = selectedRows.compactMap { folder.item(row: UInt32($0)) }
+        let items = selectedRows.compactMap { rowItem($0) }
         let singleDir = items.count == 1 && items[0].isDir && !display.isPackage(items[0])
         let hasFiles = !singleDir
         let exts = urls.map { $0.pathExtension.lowercased() }
@@ -2898,7 +2898,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     /// The details box for a row (Settings › Files › Show details on hover).
     func hoverDetails(row: Int) -> String? {
-        guard let folder, archive == nil, let item = folder.item(row: UInt32(row)), let p = folder.childPath(row: UInt32(row)) else { return nil }
+        guard archive == nil, let item = rowItem(row), let p = rowPath(row) else { return nil }
         return PreviewPane.hoverDetails(URL(fileURLWithPath: p), folder: item.isDir)
     }
 
@@ -3075,8 +3075,8 @@ extension FileListController {
     fileprivate func dropTarget(row: Int?) -> URL? {
         guard archive == nil, let folder, let url else { return nil }
         if isGathered && row == nil { return nil }
-        if let row, row >= 0, let item = folder.item(row: UInt32(row)), item.isDir, !display.isPackage(item),
-            let p = folder.childPath(row: UInt32(row))
+        if let row, row >= 0, let item = rowItem(row), item.isDir, !display.isPackage(item),
+            let p = rowPath(row)
         {
             return URL(fileURLWithPath: p)
         }
