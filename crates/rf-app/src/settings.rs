@@ -1789,6 +1789,9 @@ pub struct Settings {
     /// A dock on every monitor, not only the primary one (on by default; the dock itself is opt-in). The other
     /// monitors' docks hold the Start logo and search, the apps, and the clock and bell. Off, or with one monitor: the single dock of before.
     pub dock_all_monitors: bool,
+    /// Show the full right island (tray icons, network, volume, etc.) on secondary monitors too when `dock_all_monitors` is on
+    /// (off by default, since tray icons' own menus open where Windows puts them; discussion #2441).
+    pub dock_tray_all_monitors: bool,
     /// With a dock on every monitor: whether every dock shows every running app, or an app only where its window is.
     pub dock_apps_where: DockAppsWhere,
 
@@ -2306,6 +2309,7 @@ impl Default for Settings {
             dock_start_grow: true,
             dock_size: Default::default(),
             dock_all_monitors: true,
+            dock_tray_all_monitors: false,
             dock_apps_where: DockAppsWhere::All,
             // (the parts' own values: true, so the one switch `dock_enabled` brings them all; see `dock/parts.rs`)
             shell_desktop_cover: true,

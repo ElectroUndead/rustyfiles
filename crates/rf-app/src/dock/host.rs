@@ -1676,7 +1676,11 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
     };
     dock.content = host.content_of(&dock);
     // (the islands are as wide as their content says: the search as a button on a narrow monitor, no bell when it has gone)
-    (dock.widths.left, dock.widths.right) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
+    let (left_w, mut right_w) = plan::secondary_lengths(host.prefs.position == DockEdge::Right, dock.content.search, plan::clock_width(&lines), dock.content.bell);
+    if host.prefs.position != DockEdge::Right && super::right::tray_all_monitors_on(cx) {
+        right_w = plan::right_width_secondary_for(&lines, dock.content.bell, true, 2, super::tray_strip::extra_width(cx));
+    }
+    (dock.widths.left, dock.widths.right) = (left_w, right_w);
     let Some(geo) = host.compute_geo(&dock) else { return };
     let scale = d.info.scale();
     dock.geo = Some(geo);
@@ -2432,6 +2436,8 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     }
     // the bell's badge follows its setting
     super::notif_state::sync(cx);
+    // secondary monitors' right islands follow `dock_tray_all_monitors` (discussion #2441)
+    super::tray_strip::sync_secondary_widths(cx);
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
     // the published calendar's events follow its address (fetched again only when it changed)

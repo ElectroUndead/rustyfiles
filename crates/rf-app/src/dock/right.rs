@@ -114,7 +114,9 @@ const LANG_ROUND: Duration = Duration::from_secs(10);
 
 impl RightIsland {
     pub fn new(glass: Rc<RefCell<IslandGlass>>, mon: MonId, lines: ClockLines, content: Content, cx: &mut Context<Self>) -> Self {
-        let reported = if mon.is_home() { plan::right_width(&lines) } else { plan::right_width_secondary(plan::clock_width(&lines), content.bell) };
+        let full = mon.is_home() || tray_all_monitors_on(cx);
+        let tray_extra = if full { super::tray_strip::extra_width(cx) } else { 0.0 };
+        let reported = if full { plan::right_width(&lines) + tray_extra } else { plan::right_width_secondary(plan::clock_width(&lines), content.bell) };
         // The island's own safe-removal button (and Windows Security, beside the network and volume
         // symbols, as ours and not as Windows' notification icons, which reach a taskbar that is not Explorer's only by luck). It is
         // there while a removable drive holds a volume and opens OUR panel with the drives (`eject_view.rs`). The drives are read
@@ -160,7 +162,7 @@ impl RightIsland {
             })
             .detach();
         }
-        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra: 0.0, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
+        let mut island = RightIsland { glass, mon, content, lines, seconds: clock_seconds_on(cx), clock_task: None, reported, tray_extra, focus: None, drives_read: false, status_press: None, lang: Default::default(), vol_rest: 0.0, tip_on: None, ime_icons: Default::default() };
         cx.observe_global::<super::sysstate::SysState>(|_, cx| cx.notify()).detach();
         island.start_clock(cx);
         island
@@ -270,11 +272,22 @@ impl RightIsland {
         .detach();
     }
 
+    /// Which monitor this right island belongs to.
+    pub fn mon(&self) -> MonId {
+        self.mon
+    }
+
+    /// Whether this right island shows the full strip (tray icons, status buttons, etc.): always on the primary monitor,
+    /// and on secondary monitors when `dock_tray_all_monitors` is enabled (discussion #2441).
+    fn full_island(&self, cx: &App) -> bool {
+        self.mon.is_home() || tray_all_monitors_on(cx)
+    }
+
     /// The island's own buttons to draw now, in the user's order and without the ones the user hid (the settings `dock_status_order`
     /// and `dock_status_hidden`; `status_order::drawn`: the IME's mode with the input language). Safe removal is among them only while
-    /// there is something to remove. They are the primary monitor's: a secondary monitor's island has none.
+    /// there is something to remove. On secondary monitors they are shown only when `dock_tray_all_monitors` is on.
     fn status_buttons(&self, cx: &App) -> Vec<Status> {
-        if !self.mon.is_home() {
+        if !self.full_island(cx) {
             return Vec::new();
         }
         let (removable, languages, mode) = (!super::eject_view::drives(cx).is_empty(), self.lang.languages(), !self.lang.ime.is_empty() || self.ime_off());
@@ -284,12 +297,14 @@ impl RightIsland {
         };
         // the tray strip leaves Windows' own icon out while its button is drawn here, and takes it back when the user hides the
         // button, so the icon falls back to the strip and its ^ panel instead of vanishing from both (issue 2741)
-        let buttons = rf_win::trayhost::own_icons::OwnButtons {
-            volume: list.contains(&Status::Volume),
-            network: list.contains(&Status::Network),
-            power: list.contains(&Status::Battery),
-        };
-        super::tray_feed::set_buttons_shown(buttons, list.contains(&Status::Security));
+        if self.mon.is_home() {
+            let buttons = rf_win::trayhost::own_icons::OwnButtons {
+                volume: list.contains(&Status::Volume),
+                network: list.contains(&Status::Network),
+                power: list.contains(&Status::Battery),
+            };
+            super::tray_feed::set_buttons_shown(buttons, list.contains(&Status::Security));
+        }
         list
     }
 
@@ -401,7 +416,7 @@ impl RightIsland {
                     } else if sp.which == Status::ImeMode {
                         self.toggle_ime(cx);
                     } else {
-                        run_status(sp.which, cx);
+                        run_status(sp.which, self.mon, cx);
                     }
                 }
                 cx.notify();
@@ -431,8 +446,8 @@ impl RightIsland {
             let clock = plan::vertical_height(&self.lines, plan::vertical_room(super::host::side_height_on(self.mon, cx))).max(plan::CLOCK_H);
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
-        if self.mon.is_home() {
-            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+        if self.full_island(cx) {
+            plan::right_width_for(&self.lines, self.status_buttons(cx).len()) + self.tray_extra + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
             plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
         }
@@ -494,8 +509,9 @@ impl RightIsland {
             spot
         };
         let Some((x, _)) = geo::cursor() else { return };
-        let offered = if self.mon.is_home() { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
-        let tray = self.mon.is_home() && super::tray_strip::shape(cx).is_some();
+        let full = self.full_island(cx);
+        let offered = if full { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
+        let tray = full && super::tray_strip::shape(cx).is_some();
         let req = super::island_menu::MenuRequest { kind: Kind::Right, spot, mon: self.mon, offered, tray, anchor_x: x as f32, glass: self.glass.clone(), ime: None };
         // The IME's mode: its menu has the IME's modes and settings first, as Windows' own does. The window that types and its mode
         // are read now, before the menu takes the keyboard; the IME is asked with a short time limit and the registry is read, so on a
@@ -531,8 +547,9 @@ impl RightIsland {
     fn open_methods_menu(&mut self, cx: &mut Context<Self>) {
         let Some((x, _)) = geo::cursor() else { return };
         let spot = super::island_menu::Spot::Status(Status::Language);
-        let offered = if self.mon.is_home() { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
-        let tray = self.mon.is_home() && super::tray_strip::shape(cx).is_some();
+        let full = self.full_island(cx);
+        let offered = if full { super::island_menu::offered(self.lang.shown(), super::sysstate::has_battery(cx)) } else { Vec::new() };
+        let tray = full && super::tray_strip::shape(cx).is_some();
         let req = super::island_menu::MenuRequest { kind: Kind::Right, spot, mon: self.mon, offered, tray, anchor_x: x as f32, glass: self.glass.clone(), ime: None };
         cx.spawn(async move |_, cx| {
             let ime = cx
@@ -585,7 +602,7 @@ impl RightIsland {
         }
         let down = (height - rf_win::dock::layout::SIDE_HEIGHT) / 2.0;
         let hit = controls.iter().position(|b| point.0 >= b[0] && point.0 < b[0] + b[2] && point.1 >= b[1] + down && point.1 < b[1] + down + b[3])?;
-        if !self.mon.is_home() {
+        if !self.full_island(cx) {
             return Some(if hit == 0 { Spot::Clock } else { Spot::Bell });
         }
         let shape = super::tray_strip::shape(cx);
@@ -598,10 +615,11 @@ impl RightIsland {
     /// The boxes of the island's controls, dock units from its glass's top left corner (`empty.rs`).
     fn controls(&self, cx: &App) -> Vec<[f32; 4]> {
         let clock_width = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
-        if self.mon.is_home() {
+        if self.full_island(cx) {
             let mut c = super::empty::right_controls(clock_width, super::tray_strip::shape(cx), self.tray_extra, self.status_buttons(cx).len());
             // the "Show desktop" strip after the bell (the last box), the island's full height
-            if show_desktop_on(cx)
+            if self.mon.is_home()
+                && show_desktop_on(cx)
                 && let Some(bell) = c.last().copied()
             {
                 c.push([bell[0] + bell[2] + plan::RIGHT_GAP, 0.0, plan::SHOW_DESKTOP_W, super::host::side_height_on(self.mon, cx)]);
@@ -638,7 +656,8 @@ impl RightIsland {
         let glass = rf_win::dock::layout::edge_axes(super::host::current_glass_rect_on(self.mon, Kind::Right, cx)?, super::host::dock_edge(cx));
         let unit = super::host::side_unit_on(self.mon, cx)?;
         let clock_w = if super::host::vertical(cx) { self.vertical_clock_h(cx) } else { plan::clock_width(&self.lines) };
-        let (controls, first_button) = if self.mon.is_home() {
+        let full = self.full_island(cx);
+        let (controls, first_button) = if full {
             let shape = super::tray_strip::shape(cx);
             let cells = shape.map_or(0, |s| s.visible + usize::from(s.chevron));
             (super::empty::right_controls(clock_w, shape, self.tray_extra, self.status_buttons(cx).len()), cells)
@@ -646,7 +665,7 @@ impl RightIsland {
             (super::empty::right_controls_secondary(clock_w, self.content.bell), 0)
         };
         let buttons = self.status_buttons(cx);
-        let clock_ix = if self.mon.is_home() { first_button + buttons.len() } else { 0 };
+        let clock_ix = if full { first_button + buttons.len() } else { 0 };
         let (ix, text) = match which {
             OwnTip::Status(s) => (
                 first_button + buttons.iter().position(|b| *b == s)?,
@@ -699,14 +718,14 @@ impl RightIsland {
 /// What a click on one of the island's own buttons does: safe removal opens our own panel with the drives, Windows Security opens
 /// that app, the network and the volume symbol open the control centre. (The input language is the island's own:
 /// `RightIsland::open_methods_menu`; the island does not take the focus, so the window the user types in is still in front.)
-fn run_status(which: Status, cx: &mut App) {
+fn run_status(which: Status, mon: MonId, cx: &mut App) {
     match which {
-        Status::Eject => super::panel::toggle_eject(cx),
+        Status::Eject => super::panel::toggle_eject_on(mon, cx),
         Status::Security => super::panel_parts::open_uri("windowsdefender:"),
         // (the island's own: `RightIsland::open_methods_menu`, `RightIsland::toggle_ime`)
         Status::Language | Status::ImeMode => {}
-        Status::Volume => open_volume(cx),
-        Status::Network | Status::Battery => open_controls(cx),
+        Status::Volume => open_volume(mon, cx),
+        Status::Network | Status::Battery => open_controls(mon, cx),
     }
 }
 
@@ -1024,10 +1043,15 @@ fn volume_after_notches(volume: f32, notches: i32) -> f32 {
     ((volume * 50.0).round() + notches as f32).clamp(0.0, 50.0) / 50.0
 }
 
-/// What a click on the network or the volume symbol does (the symbols are the primary monitor's).
-fn open_controls(cx: &mut App) {
+/// Whether the full right island (tray icons, network, volume, etc.) is shown on every monitor, not just the primary one (discussion #2441).
+pub fn tray_all_monitors_on(cx: &App) -> bool {
+    cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_tray_all_monitors)
+}
+
+/// What a click on the network or the volume symbol does: opens the control centre on `mon` (or Windows' quick settings).
+fn open_controls(mon: MonId, cx: &mut App) {
     if own_control_centre(cx) {
-        super::panel::toggle_control_centre_on(MonId::HOME, cx);
+        super::panel::toggle_control_centre_on(mon, cx);
     } else {
         rf_win::dock::triggers::quick_settings();
     }
@@ -1042,19 +1066,19 @@ fn volume_opens_mixer(cx: &App) -> bool {
 /// What a click on the volume symbol does: as the network symbol's, or, with the setting above, the control centre with its mixer
 /// open: a user who had EarTrumpet for that wanted it in the one button he already clicks. The wheel over the symbol is the
 /// system's volume either way (`RightIsland::volume_scrolled`).
-fn open_volume(cx: &mut App) {
+fn open_volume(mon: MonId, cx: &mut App) {
     if own_control_centre(cx) && volume_opens_mixer(cx) {
-        super::panel::toggle_mixer_on(MonId::HOME, cx);
+        super::panel::toggle_mixer_on(mon, cx);
     } else {
-        open_controls(cx);
+        open_controls(mon, cx);
     }
 }
 
 /// A right click on the volume symbol: the output devices, to choose the one Windows plays to (issue 22). Our control centre opens
 /// with its list of them open; with Windows' own quick settings in use, it is Windows' sound page.
-fn open_output_devices(cx: &mut App) {
+fn open_output_devices(mon: MonId, cx: &mut App) {
     if own_control_centre(cx) {
-        super::panel::show_output_devices_on(MonId::HOME, cx);
+        super::panel::show_output_devices_on(mon, cx);
     } else {
         super::panel_parts::open_uri("ms-settings:sound");
     }
@@ -1083,7 +1107,7 @@ impl Render for RightIsland {
             })
             .detach();
         }
-        let (mon, home) = (self.mon, self.mon.is_home());
+        let (mon, home, full) = (self.mon, self.mon.is_home(), self.full_island(cx));
         let vertical = super::host::vertical(cx);
 
         // the bell's badge: the count of notifications, while there are any (issue 1953)
@@ -1166,9 +1190,9 @@ impl Render for RightIsland {
                         }))
                         // a right click on the volume symbol: the output devices, to choose from (Shift+Right-click opens the dock menu instead)
                         .when(which == Status::Volume, |d| {
-                            d.on_mouse_up(MouseButton::Right, |ev: &MouseUpEvent, _, cx| {
+                            d.on_mouse_up(MouseButton::Right, move |ev: &MouseUpEvent, _, cx| {
                                 if !ev.modifiers.shift {
-                                    open_output_devices(cx);
+                                    open_output_devices(mon, cx);
                                 }
                             })
                         })
@@ -1188,8 +1212,8 @@ impl Render for RightIsland {
             row
         });
 
-        // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source); the primary monitor's
-        let tray = if home { super::tray_strip::strip_element(pal, cx) } else { None };
+        // the other programs' tray icons, with a thin separator after them (nothing at all without a tray source)
+        let tray = if full { super::tray_strip::strip_element(mon, pal, cx) } else { None };
 
         // (keys are listened to, and focus tracked, only while a strip is drawn)
         let focus = tray.is_some().then(|| self.focus.get_or_insert_with(|| cx.focus_handle()).clone());

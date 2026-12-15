@@ -331,9 +331,20 @@ pub fn status_block(buttons: usize) -> f32 {
 }
 
 /// A secondary monitor's right island: the clock and, when there is room, the bell. The tray strip, the network and the volume buttons
-/// and the separator after them stay on the primary monitor's. Dock units.
+/// and the separator after them stay on the primary monitor's by default. Dock units.
 pub fn right_width_secondary(clock_width: f32, bell: bool) -> f32 {
     SIDE_PAD + clock_width + if bell { RIGHT_GAP + BUTTON } else { 0.0 } + SIDE_PAD
+}
+
+/// A secondary monitor's right island width, accounting for `dock_tray_all_monitors` (discussion #2441):
+/// when off (default), identical to [`right_width_secondary`]; when on, matches the primary monitor's full right island
+/// (status buttons, separator, clock, bell, and tray strip's extra room).
+pub fn right_width_secondary_for(lines: &ClockLines, bell: bool, tray_all_monitors: bool, buttons: usize, tray_extra: f32) -> f32 {
+    if tray_all_monitors {
+        right_width_for(lines, buttons) + tray_extra
+    } else {
+        right_width_secondary(clock_width(lines), bell)
+    }
 }
 
 /// The lengths along the edge of a secondary monitor's left and right island, with the search as `search` and with the bell or
@@ -624,6 +635,12 @@ mod tests {
         assert_eq!(right_width(&lines) - right_width_secondary(c, true), BUTTON + RIGHT_GAP + BUTTON + RIGHT_SEP_GAP + SEPARATOR_WIDTH + RIGHT_SEP_GAP);
         // without the bell: the bell and its gap are what goes
         assert_eq!(right_width_secondary(c, true) - right_width_secondary(c, false), RIGHT_GAP + BUTTON);
+        // discussion #2441: when tray_all_monitors is off, secondary width is unchanged; when on, it matches the full primary right island + tray_extra
+        assert_eq!(right_width_secondary_for(&lines, true, false, 2, 48.0), right_width_secondary(c, true));
+        assert_eq!(right_width_secondary_for(&lines, false, false, 2, 48.0), right_width_secondary(c, false));
+        assert_eq!(right_width_secondary_for(&lines, true, true, 2, 0.0), right_width(&lines));
+        assert_eq!(right_width_secondary_for(&lines, true, true, 2, 48.0), right_width(&lines) + 48.0);
+        assert_eq!(right_width_secondary_for(&lines, true, true, 3, 24.0), right_width_for(&lines, 3) + 24.0);
     }
 
     /// The most device px an icon is drawn at with the strongest magnification, at this dock unit.

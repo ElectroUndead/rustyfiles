@@ -77,10 +77,14 @@ pub(super) fn create(cx: &mut App) -> bool {
     true
 }
 
-/// The chevron's click: opens the overflow panel, closes it when it is the open one.
+/// The chevron's click on `mon`: opens the overflow panel on that monitor, closes it when it is the open one.
+pub fn toggle_overflow_on(mon: crate::dock::host::MonId, cx: &mut App) {
+    super::more::toggle_made(OVERFLOW, mon, cx);
+}
+
+/// The chevron's click: opens the overflow panel on the primary monitor, closes it when it is the open one.
 pub fn toggle_overflow(cx: &mut App) {
-    // (the tray strip is the home dock's)
-    super::more::toggle_made(OVERFLOW, crate::dock::host::MonId::HOME, cx);
+    toggle_overflow_on(crate::dock::host::MonId::HOME, cx);
 }
 
 /// [`toggle_overflow`] for the keyboard walk in the tray strip: the foreground is the right island then (the strip took the keyboard for

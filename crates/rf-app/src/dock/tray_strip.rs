@@ -78,6 +78,8 @@ pub enum Source {
 struct PressState {
     press: Press,
     source: Source,
+    /// Which monitor's dock the press started on (discussion #2441: chevron opens the overflow panel on that monitor).
+    mon: host::MonId,
     /// The icon pressed (`None`: the chevron).
     key: Option<IconKey>,
     /// Its identity at the press: the click is refused if the key belongs to another icon by the time the button is up.
@@ -418,12 +420,38 @@ fn refresh(cx: &mut App) {
     after_change(cx);
 }
 
+/// Current extra width needed by the tray strip (dock units), or 0 when no strip is shown.
+pub fn extra_width(cx: &App) -> f32 {
+    cx.try_global::<TrayState>().map_or(0.0, |st| st.lay.extra_width())
+}
+
+/// Pushes the current tray strip extra width (or 0 when `dock_tray_all_monitors` is off) to every secondary monitor's right island
+/// and asks it to redraw (discussion #2441).
+pub fn sync_secondary_widths(cx: &mut App) {
+    let extra = if super::right::tray_all_monitors_on(cx) { extra_width(cx) } else { 0.0 };
+    for r in host::right_islands(cx) {
+        if !r.read(cx).mon().is_home() {
+            r.update(cx, |v, cx| {
+                v.set_tray_extra(extra, cx);
+                cx.notify();
+            });
+        }
+    }
+}
+
 /// The state changed: the island gets its new width, the host its new rectangles, the open panel its new size.
 fn after_change(cx: &mut App) {
     let Some(st) = cx.try_global::<TrayState>() else { return };
     let (right, extra, gone) = (st.right.clone(), st.lay.extra_width(), st.snap.is_none());
     if let Some(r) = right.upgrade() {
         r.update(cx, |v, cx| v.set_tray_extra(extra, cx));
+    }
+    if super::right::tray_all_monitors_on(cx) {
+        for r in host::right_islands(cx) {
+            if !r.read(cx).mon().is_home() {
+                r.update(cx, |v, cx| v.set_tray_extra(extra, cx));
+            }
+        }
     }
     if overflow_rect(cx).is_some() {
         if gone {
@@ -496,10 +524,15 @@ fn read_order(cx: &mut App) {
 
 // ---------------------------------------------------------------- where things are
 
+/// The right island's visible glass and the device px per dock unit on `mon`.
+fn glass_and_unit_on(mon: host::MonId, cx: &App) -> Option<(Rect, f32)> {
+    Some((host::current_glass_rect_on(mon, Kind::Right, cx)?, host::side_unit_on(mon, cx)?))
+}
+
 /// The right island's visible glass and the device px per dock unit (the monitor's scale times the dock's size): what the strip's cells
 /// and chevron are placed with. (The overflow panel's own cells keep the monitor's scale: see `source_rect`.)
 fn glass_and_unit(cx: &App) -> Option<(Rect, f32)> {
-    Some((host::current_glass_rect_on(host::MonId::HOME, Kind::Right, cx)?, host::side_unit_on(host::MonId::HOME, cx)?))
+    glass_and_unit_on(host::MonId::HOME, cx)
 }
 
 /// What the strip shows now, for the right island's empty-glass test (`empty.rs`): `None` without a strip.
@@ -520,10 +553,10 @@ fn panel_limits(st: &TrayState, cx: &App) -> ts::OvfLimits {
     st.ovf.at_least(island)
 }
 
-/// Where a source is on the screen now, device px.
-fn source_rect(src: Source, cx: &App) -> Option<Rect> {
+/// Where a source is on the screen now, device px, on `mon`.
+fn source_rect_on(src: Source, mon: host::MonId, cx: &App) -> Option<Rect> {
     let st = cx.try_global::<TrayState>()?;
-    let (glass, unit) = glass_and_unit(cx)?;
+    let (glass, unit) = glass_and_unit_on(mon, cx)?;
     let edge = host::dock_edge(cx);
     let axes = |r| rf_win::dock::layout::edge_axes(r, edge);
     let glass = axes(glass);
@@ -542,6 +575,11 @@ fn source_rect(src: Source, cx: &App) -> Option<Rect> {
             })
         }
     }
+}
+
+/// Where a source is on the screen now, device px.
+fn source_rect(src: Source, cx: &App) -> Option<Rect> {
+    source_rect_on(src, host::MonId::HOME, cx)
 }
 
 /// What the tray host was last told about the icons' places, so that it is told again only when something moved.
@@ -641,31 +679,36 @@ fn picture_of(st: &TrayState, i: usize, size: f32, scale: f32, pal: Palette, sha
         .into_any_element()
 }
 
-/// The pointer events of a cell: hovering (for the tip and the highlight) and the three buttons.
-pub fn wire(cell: Stateful<Div>, src: Source) -> Stateful<Div> {
+/// The pointer events of a cell on `mon`: hovering (for the tip and the highlight) and the three buttons.
+pub fn wire_on(cell: Stateful<Div>, src: Source, mon: host::MonId) -> Stateful<Div> {
     cell.on_hover(move |on: &bool, _, cx| hover(src, *on, cx))
-        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| press(src, PointerButton::Left, e.click_count, cx))
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, _, cx| press_on(src, PointerButton::Left, e.click_count, mon, cx))
         .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, _, cx| {
             // Right-clicking the overflow chevron (or Shift+Right-clicking any tray icon) is handled by the right island to open the
             // dock's own menu rather than swallowed here.
             if src == Source::Chevron || e.modifiers.shift {
                 return;
             }
-            press(src, PointerButton::Right, e.click_count, cx);
+            press_on(src, PointerButton::Right, e.click_count, mon, cx);
         })
-        .on_mouse_down(MouseButton::Middle, move |e: &MouseDownEvent, _, cx| press(src, PointerButton::Middle, e.click_count, cx))
+        .on_mouse_down(MouseButton::Middle, move |e: &MouseDownEvent, _, cx| press_on(src, PointerButton::Middle, e.click_count, mon, cx))
+}
+
+/// The pointer events of a cell: hovering (for the tip and the highlight) and the three buttons.
+pub fn wire(cell: Stateful<Div>, src: Source) -> Stateful<Div> {
+    wire_on(cell, src, host::MonId::HOME)
 }
 
 /// The strip for the right island: the cells, the chevron (when the overflow panel holds something) and the thin separator after them.
 /// `None` when there is nothing to show (no source, the host off, no icon): the island is then what it was without a strip.
-pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
+pub fn strip_element(mon: host::MonId, pal: Palette, cx: &App) -> Option<AnyElement> {
     let st = cx.try_global::<TrayState>()?;
     if st.snap.is_none() || (st.lay.visible.is_empty() && !st.lay.chevron) {
         return None;
     }
     report_rects(cx);
     // every length below is a dock unit (the default size's logical px) times the side islands' size factor
-    let k = host::side_size_on(host::MonId::HOME, cx);
+    let k = host::side_size_on(mon, cx);
     let ring = accent(cx);
     let (hover_bg, drop_bg) = (pal.hover_fill().hsla(), with_alpha(ring, 0.35));
     // the cell a button is held on (until it turns into a drag, which has its own look): the press plate
@@ -698,7 +741,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
             .when(pressed == Some(Source::Strip(j)), |d| d.bg(press_bg))
             .when(dragging == Some(key), |d| d.opacity(0.35))
             .child(picture_of(st, i, ts::ICON * k, host::monitor_work(cx).map_or(1.0, |(s, _)| s), pal, shadow));
-        row = row.child(wire(cell, Source::Strip(j)));
+        row = row.child(wire_on(cell, Source::Strip(j), mon));
     }
     // where a dragged icon would land
     // (an icon from the overflow panel over the rest of the island goes to the strip's end: the mark says so there)
@@ -733,7 +776,7 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
             .when(chevron_hot, |d| d.bg(if target == Some(DropTarget::Chevron) { drop_bg } else { hover_bg }))
             .when(pressed == Some(Source::Chevron), |d| d.bg(press_bg))
             .child(Icon::new(L::ChevronUp).size(px(14. * k)).text_color(pal.text_secondary().hsla()));
-        row = row.child(wire(chevron, Source::Chevron));
+        row = row.child(wire_on(chevron, Source::Chevron, mon));
     }
     Some(
         div()
@@ -892,8 +935,8 @@ fn tip_anchor(src: Source, cx: &App) -> Option<super::tray_tip::Anchor> {
     (!text.is_empty()).then_some(super::tray_tip::Anchor { key, text, rect, clear_top })
 }
 
-/// A button went down on a source.
-pub fn press(src: Source, button: PointerButton, count: usize, cx: &mut App) {
+/// A button went down on a source on `mon`.
+pub fn press_on(src: Source, button: PointerButton, count: usize, mon: host::MonId, cx: &mut App) {
     let Some(at) = geo::cursor() else { return };
     let Some(st) = cx.try_global::<TrayState>() else { return };
     // (a second button pressed while one is held is ignored; every way out of `poll_once` that ends a press clears it)
@@ -908,7 +951,7 @@ pub fn press(src: Source, button: PointerButton, count: usize, cx: &mut App) {
         },
     };
     super::tray_tip::press(cx);
-    cx.global_mut::<TrayState>().press = Some(PressState { press: Press { button, count, at, dragging: false }, source: src, key, id });
+    cx.global_mut::<TrayState>().press = Some(PressState { press: Press { button, count, at, dragging: false }, source: src, mon, key, id });
     let task = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL_EVERY).await;
@@ -933,10 +976,10 @@ fn poll_once(cx: &mut App) -> bool {
         if down {
             return true;
         }
-        let inside = source_rect(Source::Chevron, cx).is_some_and(|r| r.contains(cursor.0, cursor.1));
+        let inside = source_rect_on(Source::Chevron, ps.mon, cx).is_some_and(|r| r.contains(cursor.0, cursor.1));
         end_press(cx);
         if inside && ps.press.button == PointerButton::Left {
-            super::panel::toggle_overflow(cx);
+            super::panel::toggle_overflow_on(ps.mon, cx);
         }
         return false;
     };
