@@ -914,6 +914,11 @@ fn open_level(
                     rf_win::window::set_rounded_no_border(h.hwnd.get());
                 }
                 rf_win::window::set_dark_mode(h.hwnd.get(), dark);
+                if passive {
+                    // a passive menu stands over a full-screen program: a click must reach the menu without
+                    // activating its window and taking the foreground at the press
+                    rf_win::window::answer_no_activate(h.hwnd.get());
+                }
                 crate::glass::keep_out_of_capture(h.hwnd.get());
                 // A submenu never takes the focus, and Windows draws an inactive window's Acrylic flat grey.
                 if !focus {
