@@ -569,22 +569,11 @@ unsafe extern "system" fn no_activate_proc(
 /// itself is still delivered). Must run on the thread that owns the window, after the window exists. A failure is
 /// logged and otherwise quiet, like the dock island's own mouse-activation answer.
 pub fn answer_no_activate(hwnd: isize) {
-    use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, GWLP_WNDPROC, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE};
+    use windows::Win32::UI::WindowsAndMessaging::{GWLP_WNDPROC, SetWindowLongPtrW};
     if hwnd == 0 || no_activate_previous(hwnd).is_some() {
         return;
     }
-    let h = HWND(hwnd as *mut _);
-    // The style first: answering MA_NOACTIVATE alone is not enough over a borderless full-screen
-    // game — the press still takes the foreground away and the game minimizes (seen live). With
-    // WS_EX_NOACTIVATE Windows delivers the click without any activation attempt at all.
-    let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
-    if ex & WS_EX_NOACTIVATE.0 as isize == 0 {
-        unsafe {
-            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
-            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-        }
-    }
-    let old = unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, no_activate_proc as *const () as usize as isize) };
+    let old = unsafe { SetWindowLongPtrW(HWND(hwnd as *mut _), GWLP_WNDPROC, no_activate_proc as *const () as usize as isize) };
     if old == 0 {
         log::warn!("window: the clicks on {hwnd:#x} could not be kept from activating it");
         return;
