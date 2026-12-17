@@ -278,8 +278,9 @@ pub fn fit_to_screen(w: WinRef) -> bool {
 }
 
 /// Pins the window to the left or right half of the monitor of `number`, filling it from top to bottom like Windows Snap, or to
-/// the center filling the whole work area (maximized). One action moves and pins it there, whatever its size before. False as
-/// for [`move_to_screen`].
+/// the center filling the whole work area (maximized). One action moves and pins it there, whatever its size before. While it
+/// stays where the pin put it, it is exempt from making the dock auto-hide (see [`super::covered::exempt_pinned`]). False as for
+/// [`move_to_screen`].
 pub fn pin_to_screen(w: WinRef, number: u32, pin: Pin) -> bool {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{IsZoomed, SW_MAXIMIZE, ShowWindow};
@@ -294,6 +295,7 @@ pub fn pin_to_screen(w: WinRef, number: u32, pin: Pin) -> bool {
     match pin {
         Pin::Center => {
             if unsafe { IsZoomed(h).as_bool() } && from.handle == to.handle {
+                super::covered::exempt_pinned(w.hwnd);
                 return true;
             }
             let Some((win, _)) = restored(w.hwnd) else { return false };
@@ -306,13 +308,18 @@ pub fn pin_to_screen(w: WinRef, number: u32, pin: Pin) -> bool {
             unsafe {
                 let _ = ShowWindow(h, SW_MAXIMIZE);
             }
+            super::covered::exempt_pinned(w.hwnd);
             true
         }
         Pin::Left | Pin::Right => {
             if restored(w.hwnd).is_none() {
                 return false;
             }
-            place(w.hwnd, pinned_rect(to.work, pin))
+            if !place(w.hwnd, pinned_rect(to.work, pin)) {
+                return false;
+            }
+            super::covered::exempt_pinned(w.hwnd);
+            true
         }
     }
 }
