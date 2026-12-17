@@ -98,6 +98,15 @@ pub fn fitted_rect(win: Rect, work: Rect) -> Rect {
     Rect::new(x, y, x + w, y + h)
 }
 
+/// A window pinned to the left (`right` false) or right edge of a work area: it keeps its size and its height, only the side
+/// moves, because "pin to the edge" asks for the window at the border, not for a resized tile.
+pub fn pinned_rect(win: Rect, work: Rect, right: bool) -> Rect {
+    let (w, h) = (win.width().min(work.width()), win.height().min(work.height()));
+    let x = if right { work.right - w } else { work.left };
+    let y = win.top.clamp(work.top, (work.bottom - h).max(work.top));
+    Rect::new(x, y, x + w, y + h)
+}
+
 /// The program a launch starts, when that is a program on disk: the program itself, or the target of a shortcut. `None` for a
 /// packaged app and for a shortcut to something that is no program.
 pub fn program_of(launch: &Launch) -> Option<PathBuf> {
@@ -258,6 +267,32 @@ pub fn fit_to_screen(w: WinRef) -> bool {
     to == win || place(w.hwnd, to)
 }
 
+/// Pins the window to the left or right edge of the work area of the monitor it is on, keeping its size. A maximized window
+/// already touches both edges, so it is left as it is. False as for [`move_to_screen`].
+pub fn pin_to_edge(w: WinRef, right: bool) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsZoomed, SW_RESTORE, ShowWindow};
+    if !w.is_still() {
+        return false;
+    }
+    let _aware = super::system::aware_thread();
+    let h = HWND(w.hwnd as *mut _);
+    // SAFETY: plain calls on a window handle.
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        if IsZoomed(h).as_bool() {
+            return true;
+        }
+    }
+    let all = screens();
+    let Some(work) = monitors::monitor_of_window(w.hwnd).and_then(|m| all.iter().find(|s| s.handle == m)).map(|s| s.work) else { return false };
+    let Some((win, _)) = restored(w.hwnd) else { return false };
+    let to = pinned_rect(win, work, right);
+    to == win || place(w.hwnd, to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +360,20 @@ mod tests {
         let second = Rect::new(2560, -618, 4000, 1894);
         let f = fitted_rect(Rect::new(0, 0, 1000, 800), second);
         assert_eq!((f.left, f.top, f.width(), f.height()), (2560, 0, 1000, 800));
+    }
+
+    #[test]
+    fn pinning_keeps_the_size_and_puts_the_window_against_the_chosen_edge() {
+        let work = Rect::new(100, 50, 2020, 1090);
+        let win = Rect::new(700, 300, 1500, 900);
+        assert_eq!(pinned_rect(win, work, false), Rect::new(100, 300, 900, 900), "left edge, same height");
+        assert_eq!(pinned_rect(win, work, true), Rect::new(1220, 300, 2020, 900), "right edge, same height");
+        // hanging over the top: brought inside, still against the edge
+        let over = Rect::new(700, -200, 1500, 400);
+        assert_eq!(pinned_rect(over, work, false), Rect::new(100, 50, 900, 650));
+        // wider than the work area: as wide as it, against both edges at once
+        let wide = Rect::new(0, 100, 3000, 500);
+        assert_eq!(pinned_rect(wide, work, true), Rect::new(100, 100, 2020, 500));
     }
 
     #[test]

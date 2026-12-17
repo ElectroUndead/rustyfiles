@@ -117,11 +117,12 @@ pub struct SwitcherView {
 enum CardMenuRow {
     MoveToMonitor { number: u32, primary: bool, current: bool },
     Separator,
+    PinToEdge { right: bool },
     CloseWindow,
 }
 
 /// Builds the card context menu items: when 2+ monitors are connected, lists them in stable order with current/primary indicators;
-/// with 1 monitor, omits move-to-monitor items.
+/// with 1 monitor, omits move-to-monitor items. Pinning to a screen edge is always offered: it needs no second monitor.
 fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<CardMenuRow> {
     let mut rows = Vec::new();
     if screens.len() >= 2 {
@@ -134,6 +135,9 @@ fn card_menu_plan(screens: &[Screen], current_monitor: Option<isize>) -> Vec<Car
         }
         rows.push(CardMenuRow::Separator);
     }
+    rows.push(CardMenuRow::PinToEdge { right: false });
+    rows.push(CardMenuRow::PinToEdge { right: true });
+    rows.push(CardMenuRow::Separator);
     rows.push(CardMenuRow::CloseWindow);
     rows
 }
@@ -430,6 +434,36 @@ impl SwitcherView {
         self._tasks.push(task);
     }
 
+    fn pin_window_to_edge(&mut self, hwnd: isize, right: bool, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        let Some(win) = rf_win::dock::winops::WinRef::of(hwnd) else { return };
+        let me = self.hwnd;
+        self.moving_until = Some(Instant::now() + Duration::from_millis(600));
+        let task = cx.spawn(async move |this, cx| {
+            let pinned = cx.background_executor().spawn(async move { rf_win::dock::winmove::pin_to_edge(win, right) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.moving_until = None;
+                if this.closing {
+                    return;
+                }
+                if !this.hooked {
+                    rf_win::window::bring_to_front_quietly(me);
+                } else {
+                    rf_win::dock::panel::show_at(me, this.layout.window);
+                }
+                if pinned {
+                    this.show_pictures();
+                    cx.notify();
+                } else {
+                    log::info!("switcher: could not pin window {hwnd:#x} to the {} edge", if right { "right" } else { "left" });
+                }
+            });
+        });
+        self._tasks.push(task);
+    }
+
     fn right_click(&mut self, i: usize, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing {
             return;
@@ -452,6 +486,13 @@ impl SwitcherView {
                     if primary { item.hint(t!("Ana ekran")) } else { item }
                 }
                 CardMenuRow::Separator => Item::Separator,
+                CardMenuRow::PinToEdge { right } => {
+                    let me2 = me.clone();
+                    let label = if right { t!("Sağ kenara sabitle") } else { t!("Sol kenara sabitle") };
+                    Item::action(label, MenuIcon::Lucide(L::Pin), move |_, cx| {
+                        let _ = me2.update(cx, |this, cx| this.pin_window_to_edge(hwnd, right, cx));
+                    })
+                }
                 CardMenuRow::CloseWindow => {
                     let me2 = me.clone();
                     Item::action(t!("Pencereyi kapat"), MenuIcon::Lucide(L::X), move |_, cx| {
@@ -691,12 +732,24 @@ mod tests {
             work: Rect::new(0, 0, 1920, 1032),
             primary,
         };
-        assert_eq!(card_menu_plan(&[s(1, 10, true)], Some(10)), vec![CardMenuRow::CloseWindow]);
+        assert_eq!(
+            card_menu_plan(&[s(1, 10, true)], Some(10)),
+            vec![
+                CardMenuRow::PinToEdge { right: false },
+                CardMenuRow::PinToEdge { right: true },
+                CardMenuRow::Separator,
+                CardMenuRow::CloseWindow,
+            ],
+            "one monitor: no move items, but pinning to an edge still works"
+        );
         assert_eq!(
             card_menu_plan(&[s(1, 10, true), s(2, 20, false)], Some(20)),
             vec![
                 CardMenuRow::MoveToMonitor { number: 1, primary: true, current: false },
                 CardMenuRow::MoveToMonitor { number: 2, primary: false, current: true },
+                CardMenuRow::Separator,
+                CardMenuRow::PinToEdge { right: false },
+                CardMenuRow::PinToEdge { right: true },
                 CardMenuRow::Separator,
                 CardMenuRow::CloseWindow,
             ]
