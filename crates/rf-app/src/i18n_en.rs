@@ -2367,6 +2367,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Dock'tan kaldır", "Remove from the dock"),
     ("Pencereyi kapat", "Close window"),
     ("Sol kenara sabitle", "Pin to left edge"),
+    ("Ortaya sabitle", "Pin to center"),
     ("Sağ kenara sabitle", "Pin to right edge"),
     ("Tüm pencereleri kapat", "Close all windows"),
     ("HyperIsland (deneysel)", "HyperIsland (experimental)"),

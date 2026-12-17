@@ -98,11 +98,26 @@ pub fn fitted_rect(win: Rect, work: Rect) -> Rect {
     Rect::new(x, y, x + w, y + h)
 }
 
-/// A window pinned to the left (`right` false) or right edge of a work area: it keeps its size and its height, only the side
-/// moves, because "pin to the edge" asks for the window at the border, not for a resized tile.
-pub fn pinned_rect(win: Rect, work: Rect, right: bool) -> Rect {
+/// Where across a work area a window is pinned. An enum, not a `right: bool`, because pinning now also offers the center of a
+/// monitor (and of another monitor than the window's own), which two booleans cannot say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    Left,
+    Center,
+    Right,
+}
+
+/// A window pinned to the left, center or right of a work area: it keeps its size and its height, only the side moves, because
+/// "pin to the edge" asks for the window at the border, not for a resized tile. The height position is kept and clamped inside,
+/// as a monitor move carries it over.
+pub fn pinned_rect(win: Rect, work: Rect, pin: Pin) -> Rect {
     let (w, h) = (win.width().min(work.width()), win.height().min(work.height()));
-    let x = if right { work.right - w } else { work.left };
+    let x = match pin {
+        Pin::Left => work.left,
+        // w is already clamped to the work width, so this stays inside even for a window wider than the work area
+        Pin::Center => work.left + (work.width() - w) / 2,
+        Pin::Right => work.right - w,
+    };
     let y = win.top.clamp(work.top, (work.bottom - h).max(work.top));
     Rect::new(x, y, x + w, y + h)
 }
@@ -267,30 +282,34 @@ pub fn fit_to_screen(w: WinRef) -> bool {
     to == win || place(w.hwnd, to)
 }
 
-/// Pins the window to the left or right edge of the work area of the monitor it is on, keeping its size. A maximized window
-/// already touches both edges, so it is left as it is. False as for [`move_to_screen`].
-pub fn pin_to_edge(w: WinRef, right: bool) -> bool {
+/// Pins the window to the left, center or right of the monitor of `number`, keeping its size: one action moves and pins it
+/// there. The vertical position is carried over like a monitor move and clamped inside (see [`moved_rect`] and [`pinned_rect`]).
+/// A maximized window already touches both edges of its own monitor, so pinning it there leaves it maximized; pinning it on
+/// another monitor puts it there un-maximized, because the user explicitly chose a pin position. False as for [`move_to_screen`].
+pub fn pin_to_screen(w: WinRef, number: u32, pin: Pin) -> bool {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsZoomed, SW_RESTORE, ShowWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{SW_MAXIMIZE, ShowWindow};
     if !w.is_still() {
         return false;
     }
     let _aware = super::system::aware_thread();
-    let h = HWND(w.hwnd as *mut _);
-    // SAFETY: plain calls on a window handle.
-    unsafe {
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
-        }
-        if IsZoomed(h).as_bool() {
-            return true;
-        }
-    }
     let all = screens();
-    let Some(work) = monitors::monitor_of_window(w.hwnd).and_then(|m| all.iter().find(|s| s.handle == m)).map(|s| s.work) else { return false };
-    let Some((win, _)) = restored(w.hwnd) else { return false };
-    let to = pinned_rect(win, work, right);
-    to == win || place(w.hwnd, to)
+    let Some(to) = all.iter().find(|s| s.number == number) else { return false };
+    let from = monitors::monitor_of_window(w.hwnd).and_then(|m| all.iter().find(|s| s.handle == m)).copied().unwrap_or(*to);
+    let Some((win, was_max)) = restored(w.hwnd) else { return false };
+    if was_max && from.handle == to.handle {
+        // restored() un-maximized the window to hand back its normal rect; it already touches both edges here, so put it back
+        // maximized instead of leaving it at that normal rect merely because pin was asked for
+        // SAFETY: a plain call on a verified window handle.
+        unsafe {
+            let _ = ShowWindow(HWND(w.hwnd as *mut _), SW_MAXIMIZE);
+        }
+        return true;
+    }
+    // was_max on the way to another monitor: place it pinned there and do not re-maximize (see the note above)
+    let base = moved_rect(win, from.work, to.work);
+    let rect = pinned_rect(base, to.work, pin);
+    rect == win || place(w.hwnd, rect)
 }
 
 #[cfg(test)]
@@ -366,14 +385,27 @@ mod tests {
     fn pinning_keeps_the_size_and_puts_the_window_against_the_chosen_edge() {
         let work = Rect::new(100, 50, 2020, 1090);
         let win = Rect::new(700, 300, 1500, 900);
-        assert_eq!(pinned_rect(win, work, false), Rect::new(100, 300, 900, 900), "left edge, same height");
-        assert_eq!(pinned_rect(win, work, true), Rect::new(1220, 300, 2020, 900), "right edge, same height");
+        assert_eq!(pinned_rect(win, work, Pin::Left), Rect::new(100, 300, 900, 900), "left edge, same height");
+        assert_eq!(pinned_rect(win, work, Pin::Center), Rect::new(660, 300, 1460, 900), "centered, same height");
+        assert_eq!(pinned_rect(win, work, Pin::Right), Rect::new(1220, 300, 2020, 900), "right edge, same height");
         // hanging over the top: brought inside, still against the edge
         let over = Rect::new(700, -200, 1500, 400);
-        assert_eq!(pinned_rect(over, work, false), Rect::new(100, 50, 900, 650));
-        // wider than the work area: as wide as it, against both edges at once
+        assert_eq!(pinned_rect(over, work, Pin::Left), Rect::new(100, 50, 900, 650));
+        // wider than the work area: as wide as it, against both edges at once, wherever it is pinned
         let wide = Rect::new(0, 100, 3000, 500);
-        assert_eq!(pinned_rect(wide, work, true), Rect::new(100, 100, 2020, 500));
+        assert_eq!(pinned_rect(wide, work, Pin::Right), Rect::new(100, 100, 2020, 500));
+        assert_eq!(pinned_rect(wide, work, Pin::Center), Rect::new(100, 100, 2020, 500));
+    }
+
+    #[test]
+    fn pinning_centers_a_window_in_a_wide_work_area() {
+        // the height position is carried over, only the side moves to the chosen place
+        let work = Rect::new(0, 0, 3440, 1440);
+        let win = Rect::new(500, 200, 1500, 800);
+        assert_eq!(pinned_rect(win, work, Pin::Left).left, 0);
+        assert_eq!(pinned_rect(win, work, Pin::Center).left, 1220, "1000 wide in 3440: (3440 - 1000) / 2");
+        assert_eq!(pinned_rect(win, work, Pin::Right).left, 2440);
+        assert_eq!(pinned_rect(win, work, Pin::Center).top, 200, "the vertical position stays where it was");
     }
 
     #[test]
