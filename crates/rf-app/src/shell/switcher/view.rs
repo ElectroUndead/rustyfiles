@@ -116,7 +116,6 @@ pub struct SwitcherView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CardMenuRow {
     MoveToMonitor { number: u32, primary: bool, current: bool },
-    Separator,
 }
 
 /// Builds the card context menu items: when 2+ monitors are connected, lists them in stable order with current/primary indicators;
@@ -392,12 +391,6 @@ impl SwitcherView {
         }
     }
 
-    fn close_hwnd(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        if let Some(i) = self.session.items().iter().position(|it| it.hwnd == hwnd) {
-            self.close_card(i, cx);
-        }
-    }
-
     fn move_window_to_monitor(&mut self, hwnd: isize, number: u32, cx: &mut Context<Self>) {
         if self.closing {
             return;
@@ -449,7 +442,6 @@ impl SwitcherView {
                     .enabled(!current);
                     if primary { item.hint(t!("Ana ekran")) } else { item }
                 }
-                CardMenuRow::Separator => Item::Separator,
             })
             .collect();
         // One monitor: nothing left to offer (closing is the card's own button), so no menu and no dismiss watch.
