@@ -18,22 +18,16 @@ enum FinderAlias {
         return target
     }
 
-    /// The original item a symlink or Finder alias points to, or nil when not a link or missing.
+    /// What an alias or a symbolic link points to, file or folder, for Show Original (issue 3774):
+    /// nil for anything else, or when the original is gone or would need a disk mounted.
     static func original(_ url: URL) -> URL? {
-        guard url.isFileURL,
-            let v = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
-        else { return nil }
-        if v.isSymbolicLink == true {
-            let target = url.resolvingSymlinksInPath()
-            return target.path != url.path && FileManager.default.fileExists(atPath: target.path) ? target : nil
-        }
-        if v.isAliasFile == true,
+        guard let v = try? url.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey]),
+            v.isAliasFile == true || v.isSymbolicLink == true,
             let target = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]),
+            target.standardizedFileURL != url.standardizedFileURL,
             FileManager.default.fileExists(atPath: target.path)
-        {
-            return target
-        }
-        return nil
+        else { return nil }
+        return target
     }
 }
 
