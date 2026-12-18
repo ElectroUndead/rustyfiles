@@ -143,10 +143,6 @@ impl LeftIsland {
     }
 
     pub fn width(&self, cx: &App) -> f32 {
-        if !self.mon.is_home() && !super::host::secondary_extras_on(cx) {
-            // (no weather here: it is the primary monitor's, unless the secondary extras are on)
-            return plan::left_width_secondary(self.search);
-        }
         island_width(self.base_width(cx), self.pins_n)
     }
 
@@ -376,7 +372,9 @@ impl LeftIsland {
             c.extend(self.pin_boxes(cx));
             c
         } else {
-            super::empty::left_controls_secondary(self.search)
+            let mut c = super::empty::left_controls_secondary(self.search);
+            c.extend(self.pin_boxes(cx));
+            c
         };
         super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point)
     }
@@ -794,8 +792,9 @@ impl Render for LeftIsland {
         // The launchers at the island's right end: the island's own (apps dropped on it, which stand here whether they run or not)
         // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
         // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
-        // (a secondary dock's launchers stand only with the secondary extras on: off, it stays quiet)
-        let launchers = ((self.mon.is_home() || super::host::secondary_extras_on(cx)) && self.pins_n > 0)
+        // (the island's own launchers stand on every dock; the middle island only sends the idle pinned apps here with
+        // the secondary extras on, see `apply` in `middle.rs`)
+        let launchers = (self.pins_n > 0)
             .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
             .flatten()
             .filter(|p| !p.is_empty())

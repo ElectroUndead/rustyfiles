@@ -443,8 +443,8 @@ impl MiddleIsland {
         // The left island's own launchers (apps dropped on it) are merged in front as pins of their own, so that each takes its
         // running windows by the pins' rules, and are then taken out again: running or not they stand on the left island and are not
         // this island's. Not on another monitor's dock while the pins are the main dock's only (`dock_pins_main_only`): there their
-        // windows show as any running app's. The same while the secondary extras are off: those docks stay quiet (`dock_secondary_extras`).
-        let own_n = if !self.mon.is_home() && (pins_main_only || !secondary_extras) { 0 } else { self.left_own.len() };
+        // windows show as any running app's. (Unlike the idle pins below, the island's own launchers stand on every dock.)
+        let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { self.left_own.len() };
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&self.pins, groups, foreground), Vec::new())
         } else {
