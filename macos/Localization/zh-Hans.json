@@ -1109,7 +1109,7 @@
 "Status": "状态",
 "Online-only": "仅联机",
 "Available on this device": "在此设备上可用",
-"Format…": "格式化…",
+<"Format…": "格式化…",
 "Format “%@”": "格式化“%@”",
 "Formatting “%@”…": "正在格式化“%@”…",
 "Format complete": "格式化完成",
@@ -1126,5 +1126,6 @@
 "The volume was removed, replaced or changed. Nothing was formatted.": "卷已移除、更换或发生变化，未执行格式化。",
 "Disk Utility could not complete the operation.": "磁盘工具无法完成此操作。",
 "Open Disk Utility": "打开磁盘工具",
-"Disk Utility can ask for administrator authorization if needed. Select the intended volume again and check its name and capacity before erasing.": "磁盘工具可在需要时请求管理员授权。请重新选中目标卷，核对名称和容量后再抹掉。"
+"Disk Utility can ask for administrator authorization if needed. Select the intended volume again and check its name and capacity before erasing.": "磁盘工具可在需要时请求管理员授权。请重新选中目标卷，核对名称和容量后再抹掉。",
+"Show Original": "显示原身"
 }
