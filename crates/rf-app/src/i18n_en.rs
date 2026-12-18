@@ -1728,6 +1728,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Yüksek DPI ölçeklendirme davranışını geçersiz kıl. Ölçeklendirmeyi yapan:", "Override high DPI scaling behavior. Scaling performed by:"),
     ("Ayarlar yalnızca sizin hesabınız için kaydedilir. Bu program için tüm kullanıcılara ait ayarlar da var; onları Windows özelliklerinden değiştirebilirsiniz.", "Settings are saved for your account only. This program also has settings for all users; you can change those in Windows properties."),
     ("Ayarlar yalnızca sizin hesabınız için kaydedilir.", "Settings are saved for your account only."),
+    ("Bu program tüm kullanıcılar için yönetici olarak çalıştırılıyor; Windows özelliklerinden kapatabilirsiniz.", "This program runs as administrator for all users; turn it off in Windows properties."),
     ("Nesne adı", "Object name"),
     ("Sahip", "Owner"),
     ("Bu öğenin izin listesi yok: herkes her şeyi yapabilir.", "This item has no permission list: everyone can do everything."),
@@ -3302,6 +3303,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Oturum açılınca arka planda başlar", "Starts in the background when you sign in"),
     ("Windows bir kez izin sorar; sonra örneğin sabit diskte Disk kullanımı çok daha hızlı çıkar", "Windows asks once; then, for example, Disk usage on a hard disk comes much faster"),
     ("Hızlı kurulum", "Quick setup"),
+    ("Klasörler rustyfiles'ta açılsın mı?", "Open folders in rustyfiles?"),
+    ("Evet derseniz rustyfiles varsayılan dosya yöneticiniz olur: masaüstündeki klasörler, Win+E, Geri Dönüşüm Kutusu ve başka programların \"Klasörde göster\" komutu rustyfiles'ta açılır. İstediğiniz zaman Ayarlar'dan ya da Ana Sayfa'daki Hızlı kurulum'dan değiştirebilirsiniz.", "With Yes, rustyfiles becomes your default file manager: folders on the desktop, Win+E, the Recycle Bin and other programs' \"Show in folder\" open in rustyfiles. You can change it at any time in Settings or in Quick setup on Home."),
+    ("Şimdi değil", "Not now"),
     ("Kapat; Ayarlar › Genel'den yeniden açılır", "Close; it can be shown again from Settings › General"),
     ("rustyfiles'tan en iyi şekilde yararlanmak için önerilenler. Hiçbiri siz açmadan açılmaz; hepsi Ayarlar'dan geri alınır.", "What we suggest to get the most out of rustyfiles. Nothing turns on unless you turn it on; everything can be undone in Settings."),
     ("Win+E ve masaüstündeki klasörler hâlâ Explorer'ı açıyor. rustyfiles'ta açılsınlar mı?", "Win+E and the folders on the desktop still open Explorer. Open them in rustyfiles?"),
@@ -3550,6 +3554,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Aygıt yeniden bağlanamadı", "The device could not be reconnected"),
     // USB stop hotkey (#3065 follow-up): Settings cards on the HyperSearch page
     ("USB sürücüsünü zorla durdur / yeniden bağla", "Force-stop the USB drive / reconnect it"),
+    ("HyperSearch kısayolu", "HyperSearch shortcut"),
+    ("USB sürücüsünü durdurma kısayolu", "Shortcut to stop the USB drive"),
     ("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister", "The shortcut force-stops the first removable USB drive; if a drive is stopped it reconnects it instead. Force-stopping needs the administrator helper"),
     ("Kısayol seçin", "Choose a shortcut"),
     // Restart and shut down without asking first (issue 3196)
