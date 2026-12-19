@@ -336,7 +336,9 @@ fn act(cx: &mut App, mut removable: Vec<(char, String)>, specific: Option<char>)
                         }
                         Err(e) => {
                             log::warn!("{origin}: {letter}: reconnect failed: {e}");
-                            notice(t!("Bağlantı kesildi"), e, cx);
+                            if !e.is_empty() {
+                                notice(t!("Bağlantı kesildi"), e, cx);
+                            }
                         }
                     }
                 });
@@ -373,7 +375,9 @@ fn act(cx: &mut App, mut removable: Vec<(char, String)>, specific: Option<char>)
                         }
                         Err(e) => {
                             log::warn!("{origin}: {letter}: force stop failed: {e}");
-                            notice(t!("Güvenle çıkar"), e, cx);
+                            if !e.is_empty() {
+                                notice(t!("Güvenle çıkar"), e, cx);
+                            }
                         }
                     }
                 });
