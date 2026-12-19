@@ -285,6 +285,11 @@ pub mod glass_watch {
         pub fn tick(&mut self) -> bool { false }
         pub fn release(&mut self) {}
     }
+    #[derive(Default)]
+    pub struct WindowGlass;
+    impl WindowGlass {
+        pub fn sync<T: 'static>(&mut self, _want: bool, _dark: bool, _base: WindowBackgroundAppearance, _window: &mut Window, _cx: &mut Context<T>, _field: fn(&mut T) -> &mut WindowGlass) {}
+    }
     pub fn watch<T: 'static>(_cx: &mut Context<T>, _glass: fn(&mut T) -> Option<&mut PopupGlass>) -> Task<()> {
         Task::ready(())
     }
@@ -381,6 +386,7 @@ pub mod installer {
     pub fn restart_to_update() {}
     pub fn restart_to_update_saving(_cx: &mut App) {}
     pub fn count_start(_cx: &mut App) {}
+    pub fn count_window_from_none(_cx: &mut App) {}
     pub fn ask_first_start(_cx: &mut App) {}
     pub fn donate_due(_s: &crate::settings::Settings) -> bool { false }
     pub fn star_due(_s: &crate::settings::Settings) -> bool { false }

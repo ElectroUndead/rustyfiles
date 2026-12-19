@@ -639,6 +639,10 @@ fn open_main_window_handle(
     cx: &mut App,
 ) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
     activate_main_services(cx);
+    // (a window coming up while none is open is a start for the star and coffee strips' count, also when no process started for it)
+    if !workspace::any_main_window(cx) {
+        installer::count_window_from_none(cx);
+    }
     let (bounds, display_id) = match bounds {
         Some(bounds) => (bounds, None),
         None => {
@@ -1832,6 +1836,7 @@ pub fn main() {
         if !elevated_one_shot {
             background::init(cx);
         }
+        last_window::start_gpu_log();
         quick_search::init(cx);
         usb_hotkey::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
