@@ -55,6 +55,9 @@ impl Slot {
 struct Hotkey {
     hwnd: isize,
     slots: [Slot; SLOT_COUNT],
+    /// What each slot currently holds. Windows lets one thread register the same shortcut more than
+    /// once, so without this table two USB drives could both claim one key and both act on a press.
+    registered: Mutex<[Option<(HOT_KEY_MODIFIERS, u32)>; SLOT_COUNT]>,
 }
 
 /// The `RegisterHotKey` id of a slot: the three original ids stay as they were, the drive letters follow them.
@@ -102,7 +105,7 @@ fn hotkey() -> &'static Hotkey {
                 }
             })
             .expect("spawn hotkey thread");
-        Hotkey { hwnd: rx.recv().unwrap_or(0), slots: std::array::from_fn(|_| Slot::new()) }
+        Hotkey { hwnd: rx.recv().unwrap_or(0), slots: std::array::from_fn(|_| Slot::new()), registered: Mutex::new([None; SLOT_COUNT]) }
     })
 }
 
@@ -113,9 +116,23 @@ fn apply_pending(hwnd: HWND, slot: usize) {
         unsafe {
             let _ = UnregisterHotKey(Some(hwnd), id);
         }
+        hotkey().registered.lock()[slot] = None;
         let r = match keys {
             None => Ok(()),
-            Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), id, mods | MOD_NOREPEAT, vk) }.map_err(|_| HotkeyError::Taken),
+            Some((mods, vk)) => {
+                let mut registered = hotkey().registered.lock();
+                if registered.iter().enumerate().any(|(other, held)| other != slot && *held == Some((mods, vk))) {
+                    Err(HotkeyError::Taken)
+                } else {
+                    match unsafe { RegisterHotKey(Some(hwnd), id, mods | MOD_NOREPEAT, vk) } {
+                        Ok(()) => {
+                            registered[slot] = Some((mods, vk));
+                            Ok(())
+                        }
+                        Err(_) => Err(HotkeyError::Taken),
+                    }
+                }
+            }
         };
         let _ = reply.send(r);
     }
@@ -305,8 +322,7 @@ mod tests {
     /// its own, and a shortcut another slot holds is Taken rather than stolen.
     #[test]
     fn usb_drive_slots_register_and_drop_independently() {
-        assert_eq!(set(Some("ctrl-alt-shift-f23")), Ok(()));
-        assert_eq!(set_second(Some("ctrl-alt-shift-f22")), Ok(()));
+        // only drive slots here: the generic and second slots belong to their own tests, which run in parallel
         assert_eq!(set_usb_drive_slot(0, Some("ctrl-alt-shift-f21")), Ok(()));
         assert_eq!(set_usb_drive_slot(2, Some("ctrl-alt-shift-f19")), Ok(()));
         assert_eq!(set_usb_drive_slot(3, Some("ctrl-alt-shift-f18")), Ok(()));
@@ -317,8 +333,8 @@ mod tests {
         assert_eq!(set_usb_drive_slot(2, None), Ok(()));
         assert_eq!(set_usb_drive_slot(1, Some("ctrl-alt-shift-f19")), Ok(()));
         // a shortcut another slot still holds is Taken (no slot steals it)
+        assert_eq!(set_usb_drive_slot(4, Some("ctrl-alt-shift-f19")), Err(HotkeyError::Taken));
         assert_eq!(set_usb_drive_slot(1, Some("ctrl-alt-shift-f21")), Err(HotkeyError::Taken));
-        assert_eq!(set_usb_drive_slot(4, Some("ctrl-alt-shift-f23")), Err(HotkeyError::Taken));
         // invalid keys, or a slot that does not exist, leave the registered slot alone
         assert_eq!(set_usb_drive_slot(3, Some("space")), Err(HotkeyError::Invalid));
         assert_eq!(set_usb_drive_slot(USB_DRIVE_SLOTS, Some("ctrl-alt-shift-f13")), Err(HotkeyError::Invalid));
@@ -328,7 +344,5 @@ mod tests {
         assert_eq!(set_usb_drive_slot(3, None), Ok(()));
         assert_eq!(set_usb_drive_slot(0, None), Ok(()));
         assert_eq!(set_usb_drive_slot(25, None), Ok(()));
-        assert_eq!(set_second(None), Ok(()));
-        assert_eq!(set(None), Ok(()));
     }
 }
