@@ -87,12 +87,14 @@ pub fn init(cx: &mut App) {
         if started.elapsed() > std::time::Duration::from_secs(15) {
             // left Settings without pressing anything: give the keyboard back
             cx.global_mut::<KeyCapture>().0 = None;
+            rf_win::hotkey::set_paused(false);
             resync_capture(&action, cx);
             return;
         }
         cx.stop_propagation();
         if ev.keystroke.key == "escape" && !ev.keystroke.modifiers.modified() {
             cx.global_mut::<KeyCapture>().0 = None;
+            rf_win::hotkey::set_paused(false);
             resync_capture(&action, cx);
             window.refresh();
             return;
@@ -102,6 +104,7 @@ pub fn init(cx: &mut App) {
         let clear = !quick_search && !usb_stop && matches!(ev.keystroke.key.as_str(), "delete" | "backspace") && !ev.keystroke.modifiers.modified();
         let Some(keys) = (if clear { Some(cleared_key(&action)) } else { keys_of(&ev.keystroke) }) else { return };
         cx.global_mut::<KeyCapture>().0 = None;
+        rf_win::hotkey::set_paused(false);
         if quick_search {
             // the quick search's global shortcut: a setting, not an action binding
             crate::settings::update(cx, |s| s.quick_search_keys = keys.clone());
@@ -157,6 +160,9 @@ pub fn start(action: String, cx: &mut App) {
         resync_capture(&previous, cx);
     }
     let started = std::time::Instant::now();
+    // Pause every global hotkey we hold while recording so pressing a shortcut owned by another
+    // slot (for example another USB drive) reaches the recorder instead of firing that slot.
+    rf_win::hotkey::set_paused(true);
     if global {
         // the current global shortcut would swallow the keys being recorded
         if quick_search {
@@ -166,22 +172,23 @@ pub fn start(action: String, cx: &mut App) {
         } else if let Some(letter) = usb_drive {
             crate::usb_hotkey::release_drive_for_capture(letter);
         }
-        // left without pressing anything (the window closed, another app came up): the
-        // shortcut comes back by itself, it would otherwise stay off until a key reaches us
-        let wanted = action.clone();
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(16)).await;
-            cx.update(|cx| {
-                let still = cx.global::<KeyCapture>().0.as_ref().is_some_and(|(a, t)| *a == wanted && *t == started);
-                if still {
-                    cx.global_mut::<KeyCapture>().0 = None;
-                    resync_capture(&wanted, cx);
-                    cx.refresh_windows();
-                }
-            });
-        })
-        .detach();
     }
+    // left without pressing anything (the window closed, another app came up): the
+    // shortcuts come back by themselves, they would otherwise stay off until a key reaches us
+    let wanted = action.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_secs(16)).await;
+        cx.update(|cx| {
+            let still = cx.global::<KeyCapture>().0.as_ref().is_some_and(|(a, t)| *a == wanted && *t == started);
+            if still {
+                cx.global_mut::<KeyCapture>().0 = None;
+                rf_win::hotkey::set_paused(false);
+                resync_capture(&wanted, cx);
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
     cx.global_mut::<KeyCapture>().0 = Some((action, started));
 }
 

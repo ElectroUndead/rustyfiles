@@ -24,6 +24,7 @@ const ID_SECOND: i32 = 0x5252; // "RR"
 const ID_THIRD: i32 = 0x5253; // "RS"
 const ID_USB_DRIVE: i32 = 0x5260; // one per drive letter A..Z
 const WM_SET_SLOT: u32 = WM_APP + 31;
+const WM_SET_PAUSED: u32 = WM_APP + 32;
 
 /// One hotkey slot per drive letter (0 = A:, 25 = Z:) for the per-drive USB shortcuts.
 pub const USB_DRIVE_SLOTS: usize = 26;
@@ -58,6 +59,8 @@ struct Hotkey {
     /// What each slot currently holds. Windows lets one thread register the same shortcut more than
     /// once, so without this table two USB drives could both claim one key and both act on a press.
     registered: Mutex<[Option<(HOT_KEY_MODIFIERS, u32)>; SLOT_COUNT]>,
+    paused: Mutex<bool>,
+    pause_pending: Mutex<Option<(bool, Sender<()>)>>,
 }
 
 /// The `RegisterHotKey` id of a slot: the three original ids stay as they were, the drive letters follow them.
@@ -105,7 +108,13 @@ fn hotkey() -> &'static Hotkey {
                 }
             })
             .expect("spawn hotkey thread");
-        Hotkey { hwnd: rx.recv().unwrap_or(0), slots: std::array::from_fn(|_| Slot::new()), registered: Mutex::new([None; SLOT_COUNT]) }
+        Hotkey {
+            hwnd: rx.recv().unwrap_or(0),
+            slots: std::array::from_fn(|_| Slot::new()),
+            registered: Mutex::new([None; SLOT_COUNT]),
+            paused: Mutex::new(false),
+            pause_pending: Mutex::new(None),
+        }
     })
 }
 
@@ -113,16 +122,22 @@ fn hotkey() -> &'static Hotkey {
 fn apply_pending(hwnd: HWND, slot: usize) {
     if let Some((keys, reply)) = hotkey().slots[slot].pending.lock().take() {
         let id = slot_id(slot);
-        unsafe {
-            let _ = UnregisterHotKey(Some(hwnd), id);
+        let paused = *hotkey().paused.lock();
+        if !paused {
+            unsafe {
+                let _ = UnregisterHotKey(Some(hwnd), id);
+            }
         }
-        hotkey().registered.lock()[slot] = None;
+        let mut registered = hotkey().registered.lock();
+        registered[slot] = None;
         let r = match keys {
             None => Ok(()),
             Some((mods, vk)) => {
-                let mut registered = hotkey().registered.lock();
                 if registered.iter().enumerate().any(|(other, held)| other != slot && *held == Some((mods, vk))) {
                     Err(HotkeyError::Taken)
+                } else if paused {
+                    registered[slot] = Some((mods, vk));
+                    Ok(())
                 } else {
                     match unsafe { RegisterHotKey(Some(hwnd), id, mods | MOD_NOREPEAT, vk) } {
                         Ok(()) => {
@@ -134,7 +149,37 @@ fn apply_pending(hwnd: HWND, slot: usize) {
                 }
             }
         };
+        drop(registered);
         let _ = reply.send(r);
+    }
+}
+
+/// Temporarily unregisters every held shortcut from Windows while paused, and puts them back when resumed.
+fn apply_pause(hwnd: HWND) {
+    if let Some((want, reply)) = hotkey().pause_pending.lock().take() {
+        let mut paused = hotkey().paused.lock();
+        if *paused != want {
+            *paused = want;
+            let registered = hotkey().registered.lock();
+            if want {
+                for (slot, held) in registered.iter().enumerate() {
+                    if held.is_some() {
+                        unsafe {
+                            let _ = UnregisterHotKey(Some(hwnd), slot_id(slot));
+                        }
+                    }
+                }
+            } else {
+                for (slot, held) in registered.iter().enumerate() {
+                    if let Some((mods, vk)) = *held {
+                        unsafe {
+                            let _ = RegisterHotKey(Some(hwnd), slot_id(slot), mods | MOD_NOREPEAT, vk);
+                        }
+                    }
+                }
+            }
+        }
+        let _ = reply.send(());
     }
 }
 
@@ -154,6 +199,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if slot < SLOT_COUNT {
                 apply_pending(hwnd, slot);
             }
+            LRESULT(0)
+        }
+        WM_SET_PAUSED => {
+            apply_pause(hwnd);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -225,6 +274,21 @@ pub fn set_usb_drive_slot(slot: usize, keys: Option<&str>) -> Result<(), HotkeyE
         return Err(HotkeyError::Invalid);
     }
     set_slot(3 + slot, keys)
+}
+
+/// Suspends all registered global hotkeys while `paused` is true and re-registers them when false.
+/// Used while Settings is recording a shortcut so our own hotkeys do not swallow the pressed keys.
+pub fn set_paused(paused: bool) {
+    let h = hotkey();
+    if h.hwnd == 0 {
+        return;
+    }
+    let (tx, rx) = channel();
+    *h.pause_pending.lock() = Some((paused, tx));
+    unsafe {
+        let _ = PostMessageW(Some(HWND(h.hwnd as *mut _)), WM_SET_PAUSED, WPARAM(0), LPARAM(0));
+    }
+    let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
 }
 
 /// "alt-space" → (MOD_ALT, VK_SPACE). A modifier is required (a bare key would be taken from
@@ -344,5 +408,31 @@ mod tests {
         assert_eq!(set_usb_drive_slot(3, None), Ok(()));
         assert_eq!(set_usb_drive_slot(0, None), Ok(()));
         assert_eq!(set_usb_drive_slot(25, None), Ok(()));
+    }
+
+    /// Pausing unregisters held shortcuts from Windows so recording another shortcut receives the keys,
+    /// while still keeping conflict tracking intact and restoring registrations on resume.
+    #[test]
+    fn pause_unregisters_and_restores_held_hotkeys() {
+        let key = "ctrl-alt-shift-f17";
+        let (mods, vk) = parse(key).unwrap();
+        assert_eq!(set_usb_drive_slot(5, Some(key)), Ok(()));
+        // While active, another registration on the current thread cannot take the same key.
+        assert!(unsafe { RegisterHotKey(None, 0x6001, mods | MOD_NOREPEAT, vk) }.is_err());
+
+        set_paused(true);
+        // While paused, Windows no longer holds the hotkey, so this thread can register and free it.
+        assert!(unsafe { RegisterHotKey(None, 0x6001, mods | MOD_NOREPEAT, vk) }.is_ok());
+        unsafe {
+            let _ = UnregisterHotKey(None, 0x6001);
+        }
+        // Conflict detection against another slot still sees the held shortcut.
+        assert_eq!(set_usb_drive_slot(6, Some(key)), Err(HotkeyError::Taken));
+
+        set_paused(false);
+        // After resuming, Windows holds the shortcut again.
+        assert!(unsafe { RegisterHotKey(None, 0x6001, mods | MOD_NOREPEAT, vk) }.is_err());
+        assert_eq!(set_usb_drive_slot(6, Some(key)), Err(HotkeyError::Taken));
+        assert_eq!(set_usb_drive_slot(5, None), Ok(()));
     }
 }
