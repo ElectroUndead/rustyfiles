@@ -279,16 +279,24 @@ pub fn toggle_drive(letter: char, cx: &mut App) {
     .detach();
 }
 
-fn act(cx: &mut App, removable: Vec<(char, String)>, specific: Option<char>) {
+fn act(cx: &mut App, mut removable: Vec<(char, String)>, specific: Option<char>) {
     // (a reconnect from the sidebar may have started while the drives were read: that press loses)
     if crate::stopped_drives::busy(cx).is_some() {
         WORKING.store(false, Ordering::Relaxed);
         return;
     }
+    let fake_drives = crate::admin_helper::fake_usb_drives();
+    for (letter, label) in &fake_drives {
+        if !removable.iter().any(|(held, _)| held.eq_ignore_ascii_case(letter)) {
+            removable.push((*letter, label.clone()));
+        }
+    }
     let stopped = crate::stopped_drives::list(cx);
     let stopped_letters: Vec<char> = stopped.iter().map(|d| d.letter).collect();
     let removable_letters: Vec<char> = removable.iter().map(|(letter, _)| *letter).collect();
-    let fake = crate::admin_helper::eject_fake();
+    // `drive_target`'s fake flag is for the legacy `Z:` of `RUSTYFILES_EJECT_FAKE=1`; the fake drives in this run are
+    // already appended to `removable` above.
+    let fake = fake_drives.iter().any(|(letter, _)| *letter == 'Z');
     let target = match specific {
         Some(letter) => drive_target(letter, &stopped_letters, &removable_letters, fake),
         None => toggle_target(&stopped_letters, &removable_letters, fake),
