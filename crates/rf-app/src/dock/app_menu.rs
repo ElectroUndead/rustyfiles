@@ -186,7 +186,7 @@ fn open_now(req: MenuRequest, started: Instant, cx: &mut App) {
             (model::WIDTH, v.height())
         })
         .unwrap_or((model::WIDTH, 160.0));
-    let rect = if vertical { place::beside_icon(anchor_x, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { place::above_icon(anchor_x, glass.top, size, scale, place::icon_gap(host::size_on(host::active(cx), cx)), work) };
+    let rect = if vertical { place::beside_icon(anchor_x, glass.left, size, scale, host::size_on(host::active(cx), cx), work) } else { place::above_icon(anchor_x, glass.top, size, scale, host::size_on(host::active(cx), cx), work) };
     host_g(cx).rect = rect;
     // show, bring to the front, then glass (in this order: the engine attaches to a window that is on the screen)
     cx.spawn(async move |cx| {
@@ -238,14 +238,14 @@ fn sections_arrived(serial: u64, sections: Vec<Section>, cx: &mut App) {
     let (basis, anchor_x) = (h.basis, h.anchor_x);
     let Some(basis) = basis else { return };
     // (the room above the dock: a long jump list is cut to what fits, so that the fixed rows at the bottom are never cut off)
-    let room = if host::vertical(cx) { basis.work.height() as f32 / basis.scale } else { place::room_above(basis.glass_top, basis.scale, place::icon_gap(host::size_on(host::active(cx), cx)), basis.work) };
+    let room = if host::vertical(cx) { basis.work.height() as f32 / basis.scale } else { place::room_above(basis.glass_top, basis.scale, host::size_on(host::active(cx), cx), basis.work) };
     let Ok(height) = handle.update(cx, |v, _, cx| {
         v.set_sections(sections, room, cx);
         v.height()
     }) else {
         return;
     };
-    let rect = if host::vertical(cx) { place::beside_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) } else { place::above_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, place::icon_gap(host::size_on(host::active(cx), cx)), basis.work) };
+    let rect = if host::vertical(cx) { place::beside_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) } else { place::above_icon(anchor_x, basis.glass_top, (model::WIDTH, height), basis.scale, host::size_on(host::active(cx), cx), basis.work) };
     if cx.global::<MenuHost>().rect == rect {
         return;
     }
@@ -424,6 +424,8 @@ impl MenuView {
         // rustyfiles' Start: the app's pin there too, when Start is ours and the app is in its "All apps" (issue 174)
         let fixed = model::with_start_row(fixed, super::start::dock_pin_state(&app, cx));
         let fixed = model::with_window_rows(fixed, &monitors);
+        // the rows the user took out of the menu, last: the ones above are placed by rows that may be hidden
+        let fixed = model::without_hidden(fixed, &cx.global::<crate::settings::Settings>().dock_app_menu_hidden);
         self.active = Some(Active { app, windows, jump, icon, display_name: None, menu: Menu::new(fixed), sections: Vec::new() });
         self.shown = true;
         self.closing = false;
@@ -772,7 +774,7 @@ fn entry_picture(declared: bool, loaded: bool, failed: bool) -> EntryPicture {
 }
 
 /// The glyph and the text of a fixed row. The name row's text is the app's name.
-fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
+pub(super) fn fixed_label(f: Fixed, app_name: &str) -> (Option<L>, String) {
     match f {
         Fixed::Open if app_name.trim().is_empty() => (Some(L::Play), t!("Uygulamayı başlat").to_string()),
         Fixed::Open => (Some(L::Play), app_name.to_string()),
@@ -888,6 +890,17 @@ mod tests {
         let back = crate::settings::Settings::parse_lenient_pub(&toml::to_string_pretty(&off).unwrap()).unwrap();
         assert!(!back.dock_app_menu);
         assert!(crate::settings::Settings::parse_lenient_pub("dock_app_menu = 3\n").unwrap().dock_app_menu, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn no_row_is_hidden_by_default_nor_by_a_file_from_before_the_list() {
+        use crate::settings::Settings;
+        assert!(Settings::default().dock_app_menu_hidden.is_empty());
+        assert!(Settings::parse_lenient_pub("dock_app_menu = true\n").unwrap().dock_app_menu_hidden.is_empty());
+        let some = Settings { dock_app_menu_hidden: vec!["admin".into(), "fit".into()], ..Default::default() };
+        let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&some).unwrap()).unwrap();
+        assert_eq!(back.dock_app_menu_hidden, ["admin", "fit"]);
+        assert!(Settings::parse_lenient_pub("dock_app_menu_hidden = 3\n").unwrap().dock_app_menu_hidden.is_empty(), "a wrong value falls back to the default");
     }
 
     #[test]

@@ -490,7 +490,7 @@ fn open_now(req: MenuRequest, cx: &mut App) {
         let y = geo::cursor().map_or(req.anchor_x.round() as i32, |(_, y)| y);
         place::beside_icon(y, glass_top, (w, h), scale, k, work)
     } else {
-        place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, place::icon_gap(k), work)
+        place::above_icon(req.anchor_x.round() as i32, glass_top, (w, h), scale, k, work)
     };
     host_g(cx).rect = rect;
     cx.spawn(async move |cx| {
