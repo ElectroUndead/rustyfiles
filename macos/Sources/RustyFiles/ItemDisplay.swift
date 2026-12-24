@@ -24,12 +24,16 @@ final class ItemDisplay {
         return c
     }()
     /// A folder alias drawn as its folder with Finder's arrow badge, by the alias's path and
-    /// change time, or NSNull when the alias does not resolve to a folder (issue 2344). The
-    /// lookup comes first, so a file that is no folder alias pays it once per listing, not per
-    /// cell draw.
+    /// change time, or NSNull when the alias does not resolve to a folder (issue 2344).
     private let aliasFolderIcons: NSCache<NSString, AnyObject> = {
         let c = NSCache<NSString, AnyObject>()
         c.countLimit = 5000
+        return c
+    }()
+    /// Badged symlink icons, bounded so browsing folders with many symlinks stays capped (issue 5449).
+    private let linkIcons: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 500
         return c
     }()
     /// Whether a folder's items lie on a local disk: on a network share every folder's attributes
@@ -77,21 +81,97 @@ final class ItemDisplay {
     }
 
     func icon(_ item: FileItem, path: String) -> NSImage {
+        let base: NSImage
+        let cacheKey: String
         if isPackage(item) {
-            if let cached = packageIcons.object(forKey: path as NSString) { return cached }
-            let image = NSWorkspace.shared.icon(forFile: path)
-            packageIcons.setObject(image, forKey: path as NSString)
-            return image
+            if let cached = packageIcons.object(forKey: path as NSString) {
+                base = cached
+            } else {
+                let image = NSWorkspace.shared.icon(forFile: path)
+                packageIcons.setObject(image, forKey: path as NSString)
+                base = image
+            }
+            cacheKey = "pkg\u{0}\(path)"
+        } else if item.isDir {
+            if let own = ownFolderIcon(item, path: path) {
+                base = own
+                cacheKey = "dir\u{0}\(path)\u{0}\(item.modifiedMs)"
+            } else {
+                base = folderIcon
+                cacheKey = "dir"
+            }
+        } else if !item.link, let aliased = aliasFolderIcon(item, path: path) {
+            // a Finder alias of a folder is listed as a file, but Finder draws the folder it
+            // points to with the alias arrow on it (issue 2344)
+            base = aliased
+            cacheKey = "alias\u{0}\(path)\u{0}\(item.modifiedMs)"
+        } else {
+            if let cached = iconByExt[item.ext] {
+                base = cached
+            } else {
+                let type = item.ext.isEmpty ? UTType.data : (UTType(filenameExtension: item.ext) ?? .data)
+                let image = NSWorkspace.shared.icon(for: type)
+                iconByExt[item.ext] = image
+                base = image
+            }
+            cacheKey = "ext\u{0}\(item.ext)"
         }
-        if item.isDir { return ownFolderIcon(item, path: path) ?? folderIcon }
-        // a Finder alias of a folder is listed as a file, but Finder draws the folder it points
-        // to with the alias arrow on it (issue 2344)
-        if let aliased = aliasFolderIcon(item, path: path) { return aliased }
-        if let cached = iconByExt[item.ext] { return cached }
-        let type = item.ext.isEmpty ? UTType.data : (UTType(filenameExtension: item.ext) ?? .data)
-        let image = NSWorkspace.shared.icon(for: type)
-        iconByExt[item.ext] = image
-        return image
+        guard item.link else { return base }
+        if let hit = linkIcons.object(forKey: cacheKey as NSString) { return hit }
+        let badged = withLinkBadge(base)
+        linkIcons.setObject(badged, forKey: cacheKey as NSString)
+        return badged
+    }
+
+    /// Returns a copy of `base` with a Finder-style curved arrow badge in the bottom-left corner
+    /// for symbolic links, never mutating the source image (issue 5449). Vector paths keep the
+    /// badge sharp when scaled on Retina displays.
+    func withLinkBadge(_ base: NSImage) -> NSImage {
+        let size = base.size
+        guard size.width > 0, size.height > 0 else { return base }
+        return NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            let side = min(rect.width, rect.height)
+            guard side >= 8 else { return true }
+            let ratio = min(0.38, max(0.30, 0.38 - (side - 32) * 0.00125))
+            let badgeSize = side * ratio
+            let inset = max(0.5, badgeSize * 0.10)
+            let badgeRect = NSRect(x: rect.minX + inset, y: rect.minY + inset, width: badgeSize, height: badgeSize)
+            let radius = badgeSize * 0.22
+            let border = min(1.0, max(0.5, badgeSize * 0.04))
+
+            let bg = NSBezierPath(roundedRect: badgeRect, xRadius: radius, yRadius: radius)
+            NSColor.white.withAlphaComponent(0.96).setFill()
+            bg.fill()
+            let strokeRect = badgeRect.insetBy(dx: border / 2, dy: border / 2)
+            let strokePath = NSBezierPath(roundedRect: strokeRect, xRadius: max(0, radius - border / 2), yRadius: max(0, radius - border / 2))
+            strokePath.lineWidth = border
+            NSColor(white: 0, alpha: 0.28).setStroke()
+            strokePath.stroke()
+
+            func pt(_ nx: CGFloat, _ ny: CGFloat) -> NSPoint {
+                NSPoint(x: badgeRect.minX + nx * badgeRect.width, y: badgeRect.minY + ny * badgeRect.height)
+            }
+            let arrow = NSBezierPath()
+            arrow.move(to: pt(0.20, 0.20))
+            arrow.curve(to: pt(0.54, 0.64), controlPoint1: pt(0.20, 0.50), controlPoint2: pt(0.34, 0.64))
+            arrow.line(to: pt(0.54, 0.80))
+            arrow.line(to: pt(0.83, 0.52))
+            arrow.line(to: pt(0.54, 0.24))
+            arrow.line(to: pt(0.54, 0.40))
+            arrow.curve(to: pt(0.20, 0.20), controlPoint1: pt(0.38, 0.40), controlPoint2: pt(0.27, 0.34))
+            arrow.close()
+            NSColor(white: 0.12, alpha: 1).setFill()
+            arrow.fill()
+            return true
+        }
+    }
+
+    private func isLocalParent(_ parent: String) -> Bool {
+        if let cached = localParents[parent] { return cached }
+        let local = (try? URL(fileURLWithPath: parent).resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) != false
+        localParents[parent] = local
+        return local
     }
 
     /// A folder's own icon, as Finder shows it (issue 2343), or nil for a plain folder. Windows'
@@ -101,12 +181,7 @@ final class ItemDisplay {
         let key = "\(path)\u{0}\(item.modifiedMs)" as NSString
         if let hit = ownFolderIcons.object(forKey: key) { return hit as? NSImage }
         let parent = (path as NSString).deletingLastPathComponent
-        let local = localParents[parent] ?? {
-            let l = (try? URL(fileURLWithPath: parent).resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) != false
-            localParents[parent] = l
-            return l
-        }()
-        let icon = local && Self.hasOwnIcon(path) ? NSWorkspace.shared.icon(forFile: path) : nil
+        let icon = isLocalParent(parent) && Self.hasOwnIcon(path) ? NSWorkspace.shared.icon(forFile: path) : nil
         ownFolderIcons.setObject(icon ?? NSNull(), forKey: key)
         return icon
     }
@@ -114,14 +189,17 @@ final class ItemDisplay {
     /// The icon of the folder a Finder alias points to, with Finder's alias arrow, or nil when
     /// the file is no alias of a folder (a file's alias included: those keep their own icon).
     /// Resolving an alias touches the disk, so the answer — nil included — is cached by the
-    /// alias's path and change time, exactly as a folder's own icon is.
+    /// alias's path and change time, and skipped on network shares as for own folder icons.
     private func aliasFolderIcon(_ item: FileItem, path: String) -> NSImage? {
         guard !path.isEmpty else { return nil }
+        // resolving every file on a network share on the main thread would stall the list
+        guard isLocalParent((path as NSString).deletingLastPathComponent) else { return nil }
         let key = "\(path)\u{0}\(item.modifiedMs)" as NSString
         if let hit = aliasFolderIcons.object(forKey: key) { return hit as? NSImage }
         // a symbolic link is not a Finder alias and keeps the icon it had
         let icon: NSImage? = item.link ? nil : FinderAlias.folder(URL(fileURLWithPath: path)).map { target in
-            let base = Self.hasOwnIcon(target.path) ? NSWorkspace.shared.icon(forFile: target.path) : folderIcon
+            let targetParent = (target.path as NSString).deletingLastPathComponent
+            let base = isLocalParent(targetParent) && Self.hasOwnIcon(target.path) ? NSWorkspace.shared.icon(forFile: target.path) : folderIcon
             // icon(forFile:) on the alias badges the generic page, not the folder, so the
             // arrow is taken from that image and drawn on the folder's own icon
             return Self.badged(base, arrowFrom: NSWorkspace.shared.icon(forFile: path))
