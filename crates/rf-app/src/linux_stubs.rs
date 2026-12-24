@@ -176,6 +176,7 @@ pub mod shell {
         pub fn mark(_label: &str) {}
     }
     pub mod lost_guard {
+        pub fn looks_at_start(_arg: Option<&str>) -> bool { false }
         pub fn restart_if_lost() {}
     }
     pub fn is_host_arg(_arg: Option<&str>) -> bool { false }
