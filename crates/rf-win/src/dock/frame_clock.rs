@@ -83,6 +83,12 @@ pub struct FrameClock {
     last: i64,
 }
 
+impl Default for FrameClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FrameClock {
     pub const fn new() -> FrameClock {
         FrameClock { grid: None, read_at: None, last: i64::MIN }
@@ -384,5 +390,102 @@ mod tests {
             assert!((w[1] - w[0]).abs() < biggest, "no jerk: {steps:?}");
         }
         assert!(values[values.len() - 1] < values[turn], "and on its way back: {values:?}");
+    }
+    /// Frame-pacing measurement for the PR: 5 simulated seconds at 60 / 144 / 240 Hz where the UI thread paints
+    /// each frame 0.5-5 ms after its vertical blank (and occasionally misses one refresh). Compares the motion time
+    /// advance between successive frames (and its jitter, position error against a steady 120 ms ease, and how often
+    /// the legacy 120 + 20 ms hide timer fires before the last frame is on screen) with and without the frame clock.
+    #[test]
+    fn frame_pacing_measurement() {
+        fn stats(xs: &[f64]) -> (f64, f64, f64, f64) {
+            let n = xs.len() as f64;
+            let mean = xs.iter().sum::<f64>() / n;
+            let sd = (xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n).sqrt();
+            let lo = xs.iter().cloned().fold(f64::INFINITY, f64::min);
+            let hi = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            (mean, sd, lo, hi)
+        }
+        // Deterministic pseudo-random paint lateness (xorshift64*), fixed seed for reproducible numbers.
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut rnd = || {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) % 10_000) as f64 / 10_000.0
+        };
+        let ticks_per_ms = (FREQ / 1000) as f64;
+        println!("=== Frame pacing measurement (5 simulated seconds per rate, paint starts 0.5 ms to 65% of a refresh after its vblank, fixed seed) ===");
+        for hz in [60i64, 144, 240] {
+            let period_ms = 1000.0 / hz as f64;
+            let period_ticks = FREQ / hz;
+            let n_paints = (hz * 5) as usize;
+            let blank0 = 1_000_000_000i64;
+            let g = Grid { blank: blank0, period: period_ticks };
+            let mut legacy = FrameClock::new();
+            let mut paced = FrameClock::new();
+            paced.set_grid(Some(g), blank0);
+            let mut legacy_reads = Vec::new();
+            let mut paced_reads = Vec::new();
+            for k in 1..=n_paints as i64 {
+                let late_ms = 0.5 + rnd() * (period_ms * 0.65 - 0.5);
+                let paint_qpc = blank0 + k * period_ticks + (late_ms * ticks_per_ms) as i64;
+                legacy_reads.push(legacy.at(paint_qpc) as f64 / ticks_per_ms);
+                paced_reads.push(paced.at(paint_qpc) as f64 / ticks_per_ms);
+            }
+            let legacy_steps: Vec<f64> = legacy_reads.windows(2).map(|w| w[1] - w[0]).collect();
+            let paced_steps: Vec<f64> = paced_reads.windows(2).map(|w| w[1] - w[0]).collect();
+            let (lm, lsd, llo, lhi) = stats(&legacy_steps);
+            let (gm, gsd, glo, ghi) = stats(&paced_steps);
+            // Whole-ms clock as the dock views read it (ms_since -> u64 ms): 120 ms ease step error vs ideal refresh step.
+            let ease_ms = 120.0f64;
+            let l_err: Vec<f64> = legacy_steps.iter().map(|s| (s / ease_ms - period_ms / ease_ms).abs()).collect();
+            let p_err: Vec<f64> = paced_steps.iter().map(|s| (s / ease_ms - period_ms / ease_ms).abs()).collect();
+            let (le, _, _, _) = stats(&l_err);
+            let (pe, _, _, _) = stats(&p_err);
+            println!("{hz} Hz (refresh period {period_ms:.3} ms, {n_paints} painted frames):");
+            println!("  motion dt between frames, LEGACY (Instant::now at paint): mean {lm:.3} ms, stddev {lsd:.3} ms, min..max {llo:.3}..{lhi:.3} ms");
+            println!("  motion dt between frames, FRAME CLOCK (vblank grid)      : mean {gm:.3} ms, stddev {gsd:.3} ms, min..max {glo:.3}..{ghi:.3} ms");
+            println!("  per-frame velocity error on 120 ms ease                  : mean abs {le:.5} -> {pe:.5} ({:.1}% lower)", (1.0 - pe / le) * 100.0);
+
+            // Missed-refresh check: 1 in 20 frames misses a vblank (every 20th frame's paint slips into the next refresh).
+            let mut paced_missed = FrameClock::new();
+            paced_missed.set_grid(Some(g), blank0);
+            let mut m_reads = Vec::new();
+            let mut bk = 0i64;
+            for k in 1..=20i64 {
+                bk += if k % 5 == 0 { 2 } else { 1 };
+                let paint_qpc = blank0 + bk * period_ticks + (0.2 * period_ms * ticks_per_ms) as i64;
+                m_reads.push(paced_missed.at(paint_qpc));
+            }
+            let m_steps: Vec<f64> = m_reads.windows(2).map(|w| (w[1] - w[0]) as f64 / ticks_per_ms).collect();
+            println!("  with 4 dropped refreshes (paint 1 refresh late each), frame-clock dt steps: {m_steps:.2?} ms (skipped frames advance by 2 refreshes; total motion time still {sum:.2} ms)", sum = m_steps.iter().sum::<f64>());
+            assert!(gsd < lsd * 0.01, "frame clock steps exactly one refresh apart, stddev {gsd} vs {lsd}");
+        }
+
+        println!("=== Hide-timer cut-off (200 start phases per rate, 120 ms fade) ===");
+        for hz in [24i64, 30, 60, 144] {
+            let period = FREQ / hz;
+            let period_ms = 1000.0 / hz as f64;
+            let g = Grid { blank: 1_000_000_000, period };
+            let mut early_wall = 0;
+            let mut early_fc = 0;
+            for k in 0..200 {
+                let paint = g.blank + 5 * period + k * period / 200;
+                let mut c = FrameClock::new();
+                c.set_grid(Some(g), 0);
+                let start = c.at(paint);
+                // first frame painted after end reads >= 120 ms and is shown one refresh later
+                let end = start + 120 * FREQ / 1000;
+                let first = end + (period - (end - g.blank).rem_euclid(period)) % period;
+                let shown = first + period;
+                let legacy_hide = paint + 140 * FREQ / 1000;
+                let fc_wait = shown_after(Duration::from_nanos(((start - paint).max(0) as u64) * 100 + 120_000_000), Duration::from_nanos((period * 100) as u64)).as_nanos() as i64;
+                let fc_hide = paint + fc_wait / 100;
+                if legacy_hide < shown { early_wall += 1; }
+                if fc_hide < shown { early_fc += 1; }
+            }
+            println!("  {hz} Hz (period {period_ms:.2} ms): hidden before last frame is on screen — legacy 140 ms timer {early_wall}/200 ({:.1}%), frame-clock timer {early_fc}/200", early_wall as f64 / 2.0);
+            assert_eq!(early_fc, 0);
+        }
     }
 }
