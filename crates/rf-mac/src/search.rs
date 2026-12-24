@@ -48,18 +48,19 @@ impl SearchJob {
         let (hits, done, cancelled, folders) = (job.hits.clone(), job.done.clone(), job.cancelled.clone(), job.folders.clone());
         let q = Query::parse(&query);
         let seen = Arc::new(Mutex::new(HashSet::new()));
-        let root_path = PathBuf::from(&root);
-        let dev = std::fs::metadata(&root_path).map(|m| m.dev()).unwrap_or(0);
-        let spot = q.content_terms().and_then(|terms| {
-            let (q, root_path, hits, seen, cancelled) = (q.clone(), root_path.clone(), hits.clone(), seen.clone(), cancelled.clone());
-            std::thread::Builder::new()
-                .name("rf-search-spotlight".into())
-                .spawn(move || spotlight_content(&root_path, &q, include_hidden, dev, &terms, &hits, &seen, &cancelled))
-                .ok()
-        });
         std::thread::Builder::new()
             .name("rf-search".into())
             .spawn(move || {
+                // reading root metadata can block on a network mount, so keep it off the caller's thread
+                let root_path = PathBuf::from(&root);
+                let dev = std::fs::metadata(&root_path).map(|m| m.dev()).unwrap_or(0);
+                let spot = q.content_terms().and_then(|terms| {
+                    let (q, root_path, hits, seen, cancelled) = (q.clone(), root_path.clone(), hits.clone(), seen.clone(), cancelled.clone());
+                    std::thread::Builder::new()
+                        .name("rf-search-spotlight".into())
+                        .spawn(move || spotlight_content(&root_path, &q, include_hidden, dev, &terms, &hits, &seen, &cancelled))
+                        .ok()
+                });
                 let q = Arc::new(q);
                 for root in std::iter::once(root).chain(extra_roots) {
                     let root = Path::new(&root);
