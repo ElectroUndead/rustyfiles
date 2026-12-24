@@ -285,6 +285,7 @@ impl LeftIsland {
     }
 
     fn sync_hover_grow(&mut self, cx: &App) {
+        self.button.set_speed(super::plan::animation_speed(cx.try_global::<crate::settings::Settings>()));
         let grow = cx.try_global::<crate::settings::Settings>().is_none_or(|s| start_hover_grows(s.dock_hover()));
         self.button.set_hover_grow(grow, self.now_ms(), crate::settings::animations());
     }
@@ -326,6 +327,7 @@ impl LeftIsland {
     /// when it was opened by the keyboard or the search field.
     pub fn panel_changed(&mut self, open: bool, cx: &mut Context<Self>) {
         let (now, animate) = (self.now_ms(), crate::settings::animations());
+        self.button.set_speed(super::plan::animation_speed(cx.try_global::<crate::settings::Settings>()));
         self.button.panel_changed(open, now, animate);
         cx.notify();
     }
@@ -690,7 +692,7 @@ impl Render for LeftIsland {
             }
             start_button::custom_logo(img.clone(), frames, k, scale_factor).into_any_element()
         } else {
-            start_button::logo(frames, k, scale_factor, pal.mix, crate::seasonal::on_dock(cx)).into_any_element()
+            start_button::logo(frames, k, scale_factor, pal.mix, crate::seasonal::on_dock(cx), cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_start_logo_round)).into_any_element()
         };
         let logo = div()
             .id("dock-logo")
@@ -823,8 +825,7 @@ impl Render for LeftIsland {
         // The launchers at the island's right end: the island's own (apps dropped on it, which stand here whether they run or not)
         // and, with the setting, the middle island's pinned apps that are not running (issue 137). A click starts the app or brings
         // its window, a right click opens its menu, as on the middle island; a running one has the middle island's mark under it.
-        // (the island's own launchers stand on every dock; the middle island only sends the idle pinned apps here with
-        // the secondary extras on, see `apply` in `middle.rs`)
+        // (the island's own launchers and, with `dock_pins_left`, the middle island's idle pinned apps stand on every dock, see `apply` in `middle.rs`)
         let launchers = (self.pins_n > 0)
             .then(|| super::host::middle_island_on(self.mon, cx).map(|m| m.read(cx).left_pins(24.0 * k * scale_factor)))
             .flatten()
