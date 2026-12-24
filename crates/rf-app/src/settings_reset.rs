@@ -301,7 +301,7 @@ const FIELD_NAMES: &[&str] = &[
     "dock_search_hypersearch", "dock_tray_compact", "dock_tray_two_rows", "dock_scroll_volume", "dock_scroll_volume_overall", "dock_scroll_volume_step", 
     "dock_magnify", "dock_hover_previews", "dock_preview_middle_close", "dock_middle_click_close", "dock_app_menu", "dock_app_menu_hidden", 
     "dock_gap_menu", "dock_edge_gap", "dock_thin_when_maximized", "dock_compact_when_thin", "dock_window_title_size", "dock_pins_main_only", "dock_places_main_only","dock_all_desktops",
-    "dock_start_recommended", "dock_power_skip_confirmation", "dock_start_grow", "dock_start_size", "dock_size", "dock_all_monitors", "dock_secondary_extras", "shell_clip_panel", 
+    "dock_start_recommended", "dock_power_skip_confirmation", "dock_start_grow", "dock_start_size", "dock_size", "dock_all_monitors", "dock_secondary_extras", "shell_clip_panel",
     "dock_apps_where", "shell_desktop_cover", "shell_win_key", "shell_own_switcher", 
     "shell_tray_host", "shell_hide_taskbar", "shell_taskbar_fully_hidden", "dock_minimize_flight", 
     "snip_autosave", "dock_one_switch", "parts_unnamed_in_old_file", "desktop_icon_this_pc", 
