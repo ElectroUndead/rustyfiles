@@ -134,18 +134,18 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             treeEntries.append(TreeEntry(folder: folder, row: r, path: path, depth: depth))
             if item.isDir, !display.isPackage(item), expandedPaths.contains(path) {
                 if let child = expandedFolders[path] { appendTree(from: child, depth: depth + 1) }
+                else if treeLoadIDs[path] == nil { loadTreeChild(path: path) }
             }
         }
     }
     private func toggleExpand(path: String) {
         if expandedPaths.contains(path) {
-            treeLoadIDs[path] = nil
             let prefix = path.hasSuffix("/") ? path : path + "/"
+            treeLoadIDs = treeLoadIDs.filter { $0.key != path && !$0.key.hasPrefix(prefix) }
             expandedPaths = expandedPaths.filter { $0 != path && !$0.hasPrefix(prefix) }
             expandedFolders = expandedFolders.filter { $0.key != path && !$0.key.hasPrefix(prefix) }
         } else {
             expandedPaths.insert(path)
-            loadTreeChild(path: path)
         }
         rebuildTree()
         table.reloadData()
@@ -153,20 +153,22 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     }
 
     private func loadTreeChild(path: String) {
-        guard expandedFolders[path] == nil else { return }
+        guard displayedFolder != nil else { return }
         let id = UUID()
         treeLoadIDs[path] = id
         let (column, asc, first, hidden) = (sortKey.sort, ascending, foldersFirst, showHidden)
-        Task.detached(priority: .userInitiated) { [weak self] in
+        Task.detached(priority: .userInitiated) {
             let result = Result { try Folder.open(path: path, column: column, ascending: asc, foldersFirst: first, showHidden: hidden) }
-            await MainActor.run {
-                guard let self, self.treeLoadIDs[path] == id, self.expandedPaths.contains(path), self.usesTree,
-                    self.displayedFolder != nil, self.url?.isFileURL == true
-                else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.treeLoadIDs[path] == id else { return }
                 self.treeLoadIDs[path] = nil
+                guard self.displayedFolder != nil, self.usesTree, self.expandedPaths.contains(path) else { return }
+                let selectedPaths = Set(self.selectedRows.compactMap { self.rowPath($0) })
                 if let child = try? result.get() { self.expandedFolders[path] = child }
+                else { self.expandedPaths.remove(path) }
                 self.rebuildTree()
                 self.table.reloadData()
+                self.selectRows(IndexSet(self.treeEntries.indices.filter { selectedPaths.contains(self.treeEntries[$0].path) }), scrollToFirst: false)
                 self.table.tile()
             }
         }
@@ -704,6 +706,8 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let keep = selectedRows
         let wasFocused = isFocused
         viewMode = mode
+        treeLoadIDs.removeAll()
+        rebuildTree()
         // one layout everywhere: it becomes the default; else this folder remembers it
         if AppSettings.syncLayout { UserDefaults.standard.set(mode.rawValue, forKey: "viewMode") }
         rememberLayout()
@@ -954,6 +958,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             if folder != nil { reloadItems() }
             for column in millerLeft + [millerNext] { column.documentView?.needsDisplay = true }
         case "expandableFolders":
+            treeLoadIDs.removeAll()
             expandedFolders.removeAll()
             rebuildTree()
             if folder != nil { reloadItems() }
@@ -1088,6 +1093,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
     /// Keep drawing the old rows, but stop exposing their model to commands immediately.
     func holdWhileLoading() {
         guard !card.blocksFileInteraction else { return }
+        treeLoadIDs.removeAll()
         setLoadingHold(true)
         url = nil
         archive = nil
@@ -1169,9 +1175,12 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
 
     private func rearrange() {
         guard let folder else { return }
+        treeLoadIDs.removeAll()
+        expandedFolders.removeAll()
         // by item, not name: two search results can share a name (#1975)
         let keep = folder.itemsAt(rows: selectedRows.map { UInt32($0) })
         arrange(folder)
+        rebuildTree()
         reloadItems()
         let rows = IndexSet(folder.rowsOfItems(items: keep).map(Int.init))
         selectRows(rows, scrollToFirst: true)
