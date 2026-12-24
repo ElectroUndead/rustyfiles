@@ -455,7 +455,7 @@ impl MiddleIsland {
         // The left island's own launchers (apps dropped on it) are merged in front as pins of their own, so that each takes its
         // running windows by the pins' rules, and are then taken out again: running or not they stand on the left island and are not
         // this island's. Not on another monitor's dock while the pins are the main dock's only (`dock_pins_main_only`): there their
-        // windows show as any running app's. (Unlike the idle pins below, the island's own launchers stand on every dock.)
+        // windows show as any running app's.
         let own_n = if !self.mon.is_home() && pins_main_only { 0 } else { self.left_own.len() };
         let (mut items, mut left) = if own_n == 0 {
             (model::merge(&self.pins, groups, foreground), Vec::new())
@@ -473,7 +473,7 @@ impl MiddleIsland {
             items = super::recent_apps::with_recents(items, &self.running_everywhere, cx);
         }
         // the pinned apps that are not running go to the left island when the setting says so, on every dock (issue 3072: the other
-        // docks kept them in the middle island, so the setting worked on the main monitor only; `dock_secondary_extras` does not gate this)
+        // docks kept them in the middle island, so the setting worked on the main monitor only)
         // On the other monitors' docks they are dropped instead when `dock_pins_main_only` is on (issue 1644).
         // (an app that stands on the left island is not offered a second time as a recent one)
         if !left.is_empty() {
