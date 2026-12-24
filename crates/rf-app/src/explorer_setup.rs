@@ -3,38 +3,18 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 
-use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui::*;
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 
 use crate::settings_view::button;
 use crate::settings::{self, Settings};
 use crate::theme::Palette;
 use crate::t;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(default)]
-pub(crate) struct Changes {
-    folders: u8,
-    startup: bool,
-    pub(crate) background: bool,
-}
+use crate::settings::ExplorerSetupChanges as Changes;
 
-impl Changes {
-    pub(crate) fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    pub(crate) fn owns_folders(&self) -> bool {
-        self.folders != 0
-    }
-
-    pub(crate) fn owns_startup(&self) -> bool {
-        self.startup
-    }
-
-    pub(crate) fn undo_for_uninstall() -> Self {
-        let Some((mut settings, file)) = Settings::load_followed() else { return Self::default() };
+    pub(crate) fn undo_for_uninstall() -> Changes {
+        let Some((mut settings, file)) = Settings::load_followed() else { return Changes::default() };
         let before = settings.explorer_setup_changes;
         if !before.is_empty() {
             let (mut changes, _) = change_windows(before, true);
@@ -45,17 +25,6 @@ impl Changes {
         }
         before
     }
-
-    fn set_background(&mut self, on: bool, undo: bool) -> bool {
-        if undo {
-            let owned = std::mem::take(&mut self.background);
-            on && !owned
-        } else {
-            self.background |= !on;
-            true
-        }
-    }
-}
 
 #[derive(Default)]
 struct State {
