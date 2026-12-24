@@ -127,15 +127,17 @@ pub fn launch_args(dir: &str) -> Option<String> {
 }
 
 /// The profile folder a command line names (`--profile-directory="Profile 4"`, or without quotes when there is no space in it).
+/// Quotes and a trailing backslash (which `launch_args` doubles inside quotes) are not part of the folder's name.
 pub fn profile_in_args(args: &str) -> Option<String> {
     const FLAG: &str = "--profile-directory=";
-    let start = args.find(FLAG)? + FLAG.len();
-    let rest = &args[start..];
+    let lower = args.to_ascii_lowercase();
+    let start = lower.find(FLAG)? + FLAG.len();
+    let rest = args[start..].trim_start();
     let dir = match rest.strip_prefix('"') {
         Some(quoted) => quoted.split('"').next().unwrap_or_default(),
         None => rest.split(char::is_whitespace).next().unwrap_or_default(),
     };
-    let dir = dir.trim();
+    let dir = dir.trim().trim_end_matches('\\');
     (!dir.is_empty()).then(|| dir.to_string())
 }
 
@@ -350,6 +352,10 @@ mod tests {
         assert_eq!(profile_in_args(r#"--profile-directory="""#), None);
         assert_eq!(profile_in_args("--new-window"), None);
         assert_eq!(profile_in_args(""), None);
+        assert_eq!(profile_in_args(r#"--profile-directory="Default""#).as_deref(), Some("Default"));
+        assert_eq!(profile_in_args(r"--profile-directory=default").as_deref(), Some("default"));
+        assert_eq!(profile_in_args(r#"--profile-directory="odd\\""#).as_deref(), Some("odd"), "the doubled closing backslash is quoting, not the folder");
+        assert_eq!(profile_in_args(r"--profile-directory=Default\").as_deref(), Some("Default"));
         // what `launch_args` writes is read back
         assert_eq!(profile_in_args(&launch_args("Profile 12").unwrap()).as_deref(), Some("Profile 12"));
     }

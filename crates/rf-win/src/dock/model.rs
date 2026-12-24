@@ -265,15 +265,16 @@ pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
     }
     // A window that gives itself an id AND an icon of its own to be started again with (`tasklist::Relaunch::icon`) is a button of its
     // own on Windows' taskbar: a browser's profile (Chrome, Edge). A pin of another id is another profile of the same program, and
-    // must not take its windows by the program; nor may a pin that starts the program with other arguments (a profile's pin made
-    // before pins kept the id: `--profile-directory="Profile 4"`). A plain shortcut to the program (no id, no arguments) still may.
+    // must not take its windows by the program; nor may a pin that names another profile's folder in its arguments (a profile's pin
+    // made before pins kept the id). A pin and a window count as different profiles only when both name a folder, and the folders
+    // differ (a shortcut writes `--profile-directory="Default"`, Chrome's window `--profile-directory=Default`).
     if key_is_app_id(group) && declares_identity(tasks) {
         if pin.aumid.is_some() {
             return false;
         }
         if let Launch::Exe { args, .. } = &pin.launch
             && !args.trim().is_empty()
-            && !tasks.iter().any(|t| t.relaunch.as_ref().is_some_and(|r| r.args.trim() == args.trim()))
+            && !tasks.iter().any(|t| t.relaunch.as_ref().is_some_and(|r| !different_profiles(&r.args, args)))
         {
             return false;
         }
@@ -288,6 +289,16 @@ pub fn pin_matches(pin: &PinnedApp, group: &str, tasks: &[Task]) -> bool {
         return tasks.iter().any(|t| t.exe.as_deref().is_some_and(same) || t.relaunch.as_ref().is_some_and(|r| same(&r.program)));
     }
     false
+}
+
+/// Whether two command lines name different profile folders. Only two command lines that BOTH name a profile folder can differ;
+/// quotes and letter case are ignored (`--profile-directory="Default"` is `--profile-directory=default`).
+pub fn different_profiles(a: &str, b: &str) -> bool {
+    use super::browser_profiles::profile_in_args;
+    match (profile_in_args(a), profile_in_args(b)) {
+        (Some(x), Some(y)) => !x.eq_ignore_ascii_case(&y),
+        _ => false,
+    }
 }
 
 /// Whether a running group's windows give themselves an identity of their own: an id with an icon to be started again with
@@ -1027,6 +1038,37 @@ mod tests {
         let a = apps(&items);
         assert_eq!((a[0].pinned, a[0].windows.clone()), (true, vec![2]));
         assert_eq!((a[1].pinned, a[1].windows.clone()), (false, vec![1]));
+    }
+
+    #[test]
+    fn pins_and_windows_are_told_apart_only_by_two_named_profile_folders() {
+        assert!(different_profiles(r#"--profile-directory="Default""#, "--profile-directory=Profile 1"));
+        assert!(!different_profiles(r#"--profile-directory="Default""#, "--profile-directory=Default"));
+        assert!(!different_profiles("--profile-directory=Default", r#"--profile-directory="default""#));
+        assert!(!different_profiles(r#"--profile-directory="Profile 1" --new-window"#, r#"--flag --profile-directory="Profile 1""#));
+        assert!(!different_profiles(r#"--profile-directory="Default""#, "--new-window"), "only the pin names a profile");
+        assert!(!different_profiles("--new-window", r#"--profile-directory="Profile 1""#), "only the window names a profile");
+        assert!(!different_profiles("--new-window", "--incognito"), "neither names a profile");
+
+        let old = |args: &str| PinnedApp {
+            launch: Launch::Exe { path: PathBuf::from(r"C:\a\chrome.exe"), args: args.into() },
+            ..pin("pin", Some(r"C:\a\chrome.exe"), None)
+        };
+        let mut default_win = profile(1, 1);
+        default_win.app_id = Some("Chrome".into());
+        default_win.relaunch.as_mut().unwrap().args = "--profile-directory=Default".into();
+        let mut other_win = profile(2, 2);
+        other_win.app_id = Some("Chrome".into());
+        other_win.relaunch.as_mut().unwrap().args = "--profile-directory=Profile 2".into();
+        assert!(pin_matches(&old("--new-window"), "chrome.userdata.profile2", std::slice::from_ref(&other_win)), "a pin naming no folder is not kept off a window's profile");
+        let items = merge(
+            &[old(r#"--profile-directory="Default""#), old(r#"--profile-directory="Profile 16""#)],
+            vec![group(vec![default_win]), group(vec![other_win])],
+            0,
+        );
+        let a = apps(&items);
+        assert_eq!(a[0].windows, vec![1], "the quoted Default pin takes Chrome's unquoted Default window");
+        assert!(a[1].windows.is_empty(), "the other profile's pin stays idle");
     }
 
     #[test]
