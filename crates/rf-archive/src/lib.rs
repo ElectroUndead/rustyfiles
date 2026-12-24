@@ -45,7 +45,9 @@
 //! * **Existing files are never overwritten** unless [`Options::taken`] says so: a colliding file is auto-renamed to
 //!   `name (2).ext`, `name (3).ext`, ... Directories merge into existing directories.
 //! * Symbolic / hard links inside archives are skipped (counted in [`ExtractStats::skipped`]).
-//! * File modification times are restored; directory times are not.
+//! * File times are restored from the entry time. Directory times are not. The created time
+//!   takes the entry time too since a plain archive entry carries no true created time and
+//!   Windows would otherwise stamp the extraction moment.
 
 mod names;
 mod timeconv;
@@ -701,11 +703,13 @@ fn nt_mtime(e: &sevenz_rust2::ArchiveEntry) -> Option<SystemTime> {
         return None;
     }
     let ticks: u64 = e.last_modified_date.into();
-    (ticks > 0).then(|| SystemTime::from(e.last_modified_date))
+    // (from 2^63 on it is no date for Windows, and `SystemTime::from` panics)
+    (1..=i64::MAX as u64).contains(&ticks).then(|| SystemTime::from(e.last_modified_date))
 }
 
 fn tar_mtime(secs: u64) -> Option<SystemTime> {
-    (secs > 0).then(|| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+    // the tar reader gives a date before 1970 as the same 64 bits without their sign
+    (secs != 0).then(|| timeconv::from_unix_secs(secs as i64)).flatten()
 }
 
 fn sz_password(opts: &Options) -> sevenz_rust2::Password {
@@ -1125,6 +1129,7 @@ impl<'a> Extractor<'a> {
             w.flush()?;
             drop(w);
             if let Some(t) = mtime {
+                timeconv::set_created(&file, t);
                 let _ = file.set_modified(t);
             }
             Ok(n)
@@ -3135,6 +3140,9 @@ mod tests {
             };
             assert!(fs::read(&got).unwrap() == *data, "{name}");
             assert_eq!(fs::metadata(&got).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000, "{name}");
+            // the created time takes the entry time too (issue 4417)
+            #[cfg(windows)]
+            assert_eq!(fs::metadata(&got).unwrap().created().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(), 1_700_000_000, "{name}");
         }
         assert_eq!(fs::read(dest.join("d3/f10.txt")).unwrap(), b"was here");
         assert_eq!(fs::read(dest.join("d1/big.bin")).unwrap(), b"was here");
@@ -3411,6 +3419,45 @@ mod tests {
         extract(&tgz, &dest, &mut |_| {}, &|| false).unwrap();
         assert_eq!(fs::read(dest.join("k/x.txt")).unwrap(), b"abc");
         let _ = fs::remove_dir_all(&out);
+    }
+
+    /// A date outside the system's range closed the whole app (issue 5394): the entry is shown and extracted without one. A date
+    /// before 1970, which tar stores as a negative number, is a real one and is kept.
+    #[test]
+    fn dates_out_of_range_do_not_stop_an_archive() {
+        let d = tmp("tardates");
+        let tgz = d.join("a.tar.gz");
+        let enc = flate2::write::GzEncoder::new(File::create(&tgz).unwrap(), flate2::Compression::default());
+        let mut tb = tar::Builder::new(enc);
+        for (name, secs) in [("far.txt", i64::MAX), ("long_ago.txt", i64::MIN), ("1969.txt", -86_400), ("2020.txt", 1_600_000_000)] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(3);
+            h.set_mode(0o644);
+            // GNU tar's binary form, two's complement: twelve bytes, the first with its high bit set
+            h.as_old_mut().mtime[..4].fill(if secs < 0 { 0xff } else { 0 });
+            h.as_old_mut().mtime[0] |= 0x80;
+            h.as_old_mut().mtime[4..].copy_from_slice(&secs.to_be_bytes());
+            tb.append_data(&mut h, name, &b"abc"[..]).unwrap();
+        }
+        tb.into_inner().unwrap().finish().unwrap();
+        let dates: Vec<i64> = list(&tgz).unwrap().iter().map(|e| e.modified_ms).collect();
+        assert_eq!(dates, [0, 0, -86_400_000, 1_600_000_000_000]);
+        let out = d.join("out");
+        extract(&tgz, &out, &mut |_| {}, &|| false).unwrap();
+        for e in list(&tgz).unwrap() {
+            let f = out.join(&e.path);
+            assert_eq!(fs::read(&f).unwrap(), b"abc", "{}", e.path);
+            if e.modified_ms != 0 {
+                assert_eq!(mtime_ms(fs::metadata(&f).unwrap().modified().unwrap()), e.modified_ms, "{}", e.path);
+            }
+        }
+
+        // a 7z stores Windows file times: 64 bits, and only half of them are dates
+        let mut e = sevenz_rust2::ArchiveEntry::new_file("a.txt");
+        e.has_last_modified_date = true;
+        e.last_modified_date = u64::MAX.into();
+        assert_eq!(nt_mtime(&e), None);
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// `tar -cf a.tar ./a.log` stores the names with a leading "./", plus a "./" root entry: the listing must not show a "." folder.
